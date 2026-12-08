@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type Key } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { App, Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { App, Button, Form, Input, Modal, Popconfirm, Select, Table, Tag } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 
 import type { EntityListItem } from '../../api/entity'
 import { createEntity, fetchEntities, offlineEntity, publishEntity } from '../../api/entity'
+import Icon from '../../components/icons'
 
-const STATUS: Record<number, { text: string; color: string }> = {
-  0: { text: '草稿', color: 'default' },
-  1: { text: '已发布', color: 'green' },
-  2: { text: '已下架', color: 'orange' },
+const STATUS_META: Record<number, { text: string; className?: string }> = {
+  0: { text: '草稿' },
+  1: { text: '已发布', className: 'v-tag-green' },
+  2: { text: '已下架', className: 'v-tag-orange' },
 }
+
+const STATUS_TABS: Array<{ key: number | 'all'; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 0, label: '草稿' },
+  { key: 1, label: '已发布' },
+  { key: 2, label: '已下架' },
+]
 
 export default function EntityList() {
   const navigate = useNavigate()
@@ -20,17 +28,25 @@ export default function EntityList() {
   const [page, setPage] = useState(1)
   const [limit, setLimit] = useState(20)
   const [keyword, setKeyword] = useState('')
-  const [status, setStatus] = useState<number | undefined>()
+  const [keywordInput, setKeywordInput] = useState('')
+  const [status, setStatus] = useState<number | 'all'>('all')
+  const [counts, setCounts] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [publishingId, setPublishingId] = useState<number>()
+  const [selectedKeys, setSelectedKeys] = useState<Key[]>([])
   const [form] = Form.useForm()
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const result = await fetchEntities({ page, limit, keyword, status })
+      const result = await fetchEntities({
+        page,
+        limit,
+        keyword,
+        status: status === 'all' ? undefined : status,
+      })
       setList(result.list)
       setTotal(result.total)
     } catch (e) {
@@ -40,9 +56,31 @@ export default function EntityList() {
     }
   }, [page, limit, keyword, status, message])
 
+  const loadCounts = useCallback(async () => {
+    try {
+      const statuses: Array<number | 'all'> = ['all', 0, 1, 2]
+      const results = await Promise.all(
+        statuses.map((s) =>
+          fetchEntities({ page: 1, limit: 1, status: s === 'all' ? undefined : s }),
+        ),
+      )
+      const next: Record<string, number> = {}
+      statuses.forEach((s, index) => {
+        next[String(s)] = results[index].total
+      })
+      setCounts(next)
+    } catch {
+      setCounts({})
+    }
+  }, [])
+
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    void loadCounts()
+  }, [loadCounts])
 
   const onCreate = async () => {
     const values = await form.validateFields()
@@ -59,6 +97,7 @@ export default function EntityList() {
       setModalOpen(false)
       form.resetFields()
       void load()
+      void loadCounts()
     } catch (e) {
       message.error(e instanceof Error ? e.message : '创建失败')
     } finally {
@@ -72,6 +111,7 @@ export default function EntityList() {
       const result = await publishEntity(row.id, false)
       message.success(`发布成功 v${result.version}${result.warning ? '：' + result.warning : ''}`)
       void load()
+      void loadCounts()
     } catch (e) {
       message.error(e instanceof Error ? e.message : '发布失败')
     } finally {
@@ -84,36 +124,50 @@ export default function EntityList() {
       await offlineEntity(id)
       message.success('已下架')
       void load()
+      void loadCounts()
     } catch (e) {
       message.error(e instanceof Error ? e.message : '下架失败')
     }
   }
 
-  const columns = [
+  const columns: ColumnsType<EntityListItem> = [
     {
       title: '实体名称',
       dataIndex: 'name',
-      render: (v: string, row: EntityListItem) => (
-        <Typography.Link onClick={() => navigate(`/entity/${row.id}`)}>{v}</Typography.Link>
+      render: (v: string, row) => (
+        <span className="v-link" onClick={() => navigate(`/entity/${row.id}`)}>
+          {v}
+        </span>
       ),
     },
-    { title: 'API 名称', dataIndex: 'api_name', render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+    {
+      title: 'API 名称',
+      dataIndex: 'api_name',
+      render: (v: string) => <span style={{ color: '#5A6472', fontFamily: "'Inter','Roboto',monospace" }}>{v}</span>,
+    },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 100,
+      width: 90,
       render: (v: number) => {
-        const s = STATUS[v] || STATUS[0]
-        return <Tag color={s.color}>{s.text}</Tag>
+        const meta = STATUS_META[v] || STATUS_META[0]
+        return <Tag className={`v-tag ${meta.className || ''}`}>{meta.text}</Tag>
       },
     },
-    { title: '字段数', dataIndex: 'field_count', width: 90 },
-    { title: '版本', dataIndex: 'version', width: 80 },
+    { title: '字段数', dataIndex: 'field_count', width: 80, align: 'right' },
+    {
+      title: '版本',
+      dataIndex: 'version',
+      width: 80,
+      align: 'right',
+      render: (v: number) => <span style={{ fontFamily: "'Inter','Roboto',monospace" }}>v{v}</span>,
+    },
     {
       title: '操作',
-      width: 220,
-      render: (_: any, row: EntityListItem) => (
-        <Space>
+      width: 170,
+      align: 'right',
+      render: (_, row) => (
+        <span style={{ whiteSpace: 'nowrap' }}>
           <Button size="small" type="link" onClick={() => navigate(`/entity/${row.id}`)}>
             设计
           </Button>
@@ -129,50 +183,81 @@ export default function EntityList() {
               </Button>
             </Popconfirm>
           )}
-        </Space>
+        </span>
       ),
     },
   ]
 
   return (
-    <div>
-      <Space style={{ marginBottom: 16, justifyContent: 'space-between', width: '100%' }}>
-        <Space>
-          <Input.Search
+    <>
+      <div className="list-head">
+        <h2 className="page-title">实体</h2>
+        <span className="head-sep" />
+        <div className="tabs-line">
+          {STATUS_TABS.map((tab) => {
+            const active = status === tab.key
+            const count = counts[String(tab.key)]
+            return (
+              <button
+                key={String(tab.key)}
+                type="button"
+                className={`v-tabbtn${active ? ' is-active' : ''}`}
+                onClick={() => {
+                  setStatus(tab.key)
+                  setPage(1)
+                }}
+              >
+                {tab.label}({count == null ? '…' : count >= 100 ? '99+' : count})
+              </button>
+            )
+          })}
+          <button type="button" className="v-tabbtn" title="更多">
+            <Icon name="more_horiz" size={14} />
+          </button>
+        </div>
+        <div className="list-head-btns">
+          <Button type="primary" icon={<Icon name="add" size={14} />} onClick={() => setModalOpen(true)}>
+            新建
+          </Button>
+        </div>
+      </div>
+      <div className="toolbar">
+        <span className="tb-search-inline">
+          <Icon name="search" size={13} />
+          <input
             placeholder="搜索名称 / API 名称"
-            allowClear
-            style={{ width: 260 }}
-            onSearch={(v) => {
-              setKeyword(v)
-              setPage(1)
+            value={keywordInput}
+            onChange={(e) => setKeywordInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                setKeyword(keywordInput)
+                setPage(1)
+              }
             }}
           />
-          <Select
-            placeholder="状态"
-            allowClear
-            style={{ width: 120 }}
-            options={[
-              { value: 0, label: '草稿' },
-              { value: 1, label: '已发布' },
-              { value: 2, label: '已下架' },
-            ]}
-            onChange={(v) => {
-              setStatus(v)
-              setPage(1)
-            }}
-          />
-          <Button icon={<ReloadOutlined />} onClick={() => void load()} />
-        </Space>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
-          新建实体
-        </Button>
-      </Space>
-
+        </span>
+        <button type="button" className="icon-btn" title="刷新" onClick={() => void load()}>
+          <Icon name="refresh" size={15} />
+        </button>
+        <span className="toolbar-right">
+          <button type="button" className="icon-btn" title="表格视图">
+            <Icon name="table_view" size={15} />
+          </button>
+          <button type="button" className="icon-btn" title="卡片视图">
+            <Icon name="view_agenda" size={15} />
+          </button>
+          <button type="button" className="icon-btn" title="列设置">
+            <Icon name="settings" size={15} />
+          </button>
+        </span>
+      </div>
       <Table
         rowKey="id"
+        size="small"
         loading={loading}
         dataSource={list}
         columns={columns}
+        rowSelection={{ selectedRowKeys: selectedKeys, onChange: setSelectedKeys }}
         pagination={{
           current: page,
           pageSize: limit,
@@ -184,6 +269,9 @@ export default function EntityList() {
           },
         }}
       />
+      <div className="table-foot">
+        <span>共 {total} 条实体</span>
+      </div>
 
       <Modal
         title="新建实体"
@@ -224,6 +312,6 @@ export default function EntityList() {
           </Form.Item>
         </Form>
       </Modal>
-    </div>
+    </>
   )
 }

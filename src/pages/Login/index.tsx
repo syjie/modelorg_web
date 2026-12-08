@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { App, Button, Card, Form, Input, Typography } from 'antd'
+import { App, Button, Form, Input } from 'antd'
 
 import { fetchMe, login } from '../../api/auth'
 import { useAuthStore } from '../../store/auth'
+import Icon from '../../components/icons'
 
 interface LoginForm {
   username: string
@@ -34,33 +35,38 @@ export default function Login() {
   }
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: '#f0f2f5',
-      }}
-    >
-      <Card style={{ width: 380 }}>
-        <Typography.Title level={3} style={{ textAlign: 'center' }}>
-          ModelOrg 登录
-        </Typography.Title>
-        <Form<LoginForm> onFinish={onFinish} size="large">
-          <Form.Item name="username" rules={[{ required: true, message: '请输入用户名' }]}>
-            <Input placeholder="用户名" autoComplete="username" />
+    <div className="login-page">
+      <div className="login-card">
+        <div className="login-brand">
+          <span className="brand-mark">
+            <Icon name="biotech" size={17} />
+          </span>
+          <span>南模生物</span>
+        </div>
+        <h1 className="login-title">欢迎登录</h1>
+        <p className="login-sub">ModelOrg 后台管理系统</p>
+        <Form<LoginForm> layout="vertical" onFinish={onFinish} requiredMark={false}>
+          <Form.Item
+            name="username"
+            label="账号"
+            rules={[{ required: true, message: '请输入账号' }]}
+          >
+            <Input placeholder="请输入账号" autoComplete="username" />
           </Form.Item>
-          <Form.Item name="password" rules={[{ required: true, message: '请输入密码' }]}>
-            <Input.Password placeholder="密码" autoComplete="current-password" />
+          <Form.Item
+            name="password"
+            label="密码"
+            rules={[{ required: true, message: '请输入密码' }]}
+          >
+            <Input.Password placeholder="请输入密码" autoComplete="current-password" />
           </Form.Item>
-          <Form.Item>
-            <Button type="primary" htmlType="submit" block loading={loading}>
-              登录
+          <Form.Item style={{ marginBottom: 0 }}>
+            <Button type="primary" htmlType="submit" block loading={loading} style={{ height: 34 }}>
+              登 录
             </Button>
           </Form.Item>
         </Form>
-      </Card>
+      </div>
     </div>
   )
 }

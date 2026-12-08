@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   App,
@@ -13,11 +13,9 @@ import {
   Space,
   Switch,
   Table,
-  Tabs,
   Tag,
-  Typography,
 } from 'antd'
-import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import type { ColumnsType } from 'antd/es/table'
 
 import type { EntityDetailDTO, EntityFieldDTO, EntityListItem, EntityRelationDTO, RecordRow } from '../../api/entity'
 import {
@@ -37,8 +35,16 @@ import FieldInput from '../../components/fields/FieldInput'
 import FieldValue from '../../components/fields/FieldValue'
 import InlineEditableCell from '../../components/fields/InlineEditableCell'
 import { FIELD_TYPES, FIELD_TYPE_LABEL, isEditableType } from '../../components/fields/types'
+import Icon from '../../components/icons'
 
-const STATUS_TEXT: Record<number, string> = { 0: '草稿', 1: '已发布', 2: '已下架' }
+const DESIGNER_TABS: Array<{ key: string; label: string }> = [
+  { key: 'base', label: '基础信息' },
+  { key: 'field', label: '字段' },
+  { key: 'layout', label: '布局配置' },
+  { key: 'data', label: '数据' },
+  { key: 'relation', label: '关联关系' },
+  { key: 'acl', label: '权限' },
+]
 
 export default function EntityDesign() {
   const { id } = useParams()
@@ -68,65 +74,110 @@ export default function EntityDesign() {
   if (!detail) {
     return (
       <div>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/entity')}>
-          返回实体列表
+        <Button type="text" icon={<Icon name="arrow_back" size={14} />} onClick={() => navigate('/entity')}>
+          返回
         </Button>
-        <Typography.Paragraph style={{ marginTop: 24 }}>加载中…</Typography.Paragraph>
+        <div className="state-demo">
+          <span style={{ color: 'var(--c-primary)', animation: 'v3-spin 0.9s linear infinite', display: 'inline-flex' }}>
+            <Icon name="progress_activity" size={22} />
+          </span>
+          <p>正在加载…</p>
+        </div>
       </div>
     )
   }
 
-  const items = [
-    { key: 'base', label: '基础信息', children: <BaseInfoPanel detail={detail} onChanged={() => void load()} onPublished={onPublished} /> },
-    { key: 'field', label: `字段（${detail.fields.length}）`, children: <FieldPanel detail={detail} onChanged={() => void load()} /> },
-    {
-      key: 'data',
-      label: '数据',
-      children:
-        detail.entity.status === 1 ? (
+  const tabLabel = DESIGNER_TABS.find((t) => t.key === activeTab)?.label || ''
+
+  const renderTab = () => {
+    switch (activeTab) {
+      case 'base':
+        return <BaseInfoPanel detail={detail} onChanged={() => void load()} onPublished={onPublished} />
+      case 'field':
+        return <FieldPanel detail={detail} onChanged={() => void load()} />
+      case 'layout':
+        return <LayoutDesigner />
+      case 'data':
+        return detail.entity.status === 1 ? (
           <DataPanel detail={detail} />
         ) : (
-          <Typography.Paragraph type="secondary">实体尚未发布，发布后才能录入数据。</Typography.Paragraph>
-        ),
-    },
-    {
-      key: 'relation',
-      label: '关联关系',
-      children: (
-        <RelationPanel
-          relations={detail.relations}
-          fields={detail.fields}
-        />
-      ),
-    },
-    { key: 'acl', label: '权限', children: <AclPanel acls={detail.acls} /> },
-  ]
+          <div className="designer-body designer-simple">
+            <section className="v-panel">
+              <div className="state-demo">
+                <Icon name="inbox" size={36} />
+                <p>实体尚未发布</p>
+                <span className="v-meta">发布后才能录入数据。</span>
+              </div>
+            </section>
+          </div>
+        )
+      case 'relation':
+        return <RelationPanel relations={detail.relations} fields={detail.fields} />
+      default:
+        return <AclPanel acls={detail.acls} />
+    }
+  }
 
   return (
-    <div>
-      <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/entity')}>
-          返回
-        </Button>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          {detail.entity.name}
-          <Typography.Text code style={{ marginLeft: 8, fontSize: 13 }}>
-            {detail.entity.api_name}
-          </Typography.Text>
-          <Tag color={detail.entity.status === 1 ? 'green' : detail.entity.status === 2 ? 'orange' : 'default'} style={{ marginLeft: 8 }}>
-            {STATUS_TEXT[detail.entity.status]}
-          </Tag>
-          <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 13 }}>
-            v{detail.entity.version}
-          </Typography.Text>
-        </Typography.Title>
-      </Space>
-      <Tabs activeKey={activeTab} onChange={setActiveTab} items={items} />
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <div className="view-line">
+        <span className="v-crumb">
+          {detail.entity.name} / {tabLabel}
+        </span>
+        <div className="view-tabs">
+          {DESIGNER_TABS.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              className={`v-viewtab${activeTab === tab.key ? ' is-active' : ''}`}
+              onClick={() => setActiveTab(tab.key)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="stepper-bar">
+        <div className="stepper">
+          <span className="st-title">{detail.entity.name}</span>
+          <span className={`st-step${activeTab === 'base' ? ' is-current' : ' is-done'}`}>
+            <i>{activeTab === 'base' ? '1' : <Icon name="check" size={12} />}</i>基础信息
+          </span>
+          <span className="st-dash" />
+          <span className={`st-step${activeTab === 'layout' ? ' is-current' : ''}`}>
+            <i>2</i>布局配置
+          </span>
+        </div>
+        <div className="stepper-btns">
+          <button type="button" className="icon-btn" title="帮助">
+            <Icon name="help" size={15} />
+          </button>
+          {activeTab === 'layout' && (
+            <>
+              <Button disabled>上一步</Button>
+              <Button type="primary" onClick={() => message.info('布局已保存（演示）')}>
+                保存
+              </Button>
+              <Button onClick={() => navigate('/entity')}>保存并退出</Button>
+              <Button onClick={() => navigate('/entity')}>取消</Button>
+            </>
+          )}
+        </div>
+      </div>
+      {renderTab()}
     </div>
   )
 }
 
-function BaseInfoPanel({ detail, onChanged, onPublished }: { detail: EntityDetailDTO; onChanged: () => void; onPublished: () => void }) {
+function BaseInfoPanel({
+  detail,
+  onChanged,
+  onPublished,
+}: {
+  detail: EntityDetailDTO
+  onChanged: () => void
+  onPublished: () => void
+}) {
   const { message } = App.useApp()
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
@@ -187,40 +238,44 @@ function BaseInfoPanel({ detail, onChanged, onPublished }: { detail: EntityDetai
   }
 
   return (
-    <div style={{ maxWidth: 640 }}>
-      <Form form={form} layout="vertical">
-        <Form.Item name="name" label="实体名称" rules={[{ required: true, message: '请输入实体名称' }]}>
-          <Input />
-        </Form.Item>
-        <Form.Item name="title_field" label="标题字段" tooltip="默认 title，列表与关联展示使用">
-          <Input />
-        </Form.Item>
-        <Form.Item name="acl_mode" label="记录级权限">
-          <Select
-            options={[
-              { value: 'all', label: '全部可见' },
-              { value: 'dept', label: '本部门可见' },
-              { value: 'private', label: '仅创建人可见' },
-            ]}
-          />
-        </Form.Item>
-        <Form.Item name="remark" label="备注">
-          <Input.TextArea rows={3} />
-        </Form.Item>
-      </Form>
-      <Space>
-        <Button type="primary" loading={saving} onClick={() => void onSave()}>
-          保存
-        </Button>
-        <Button type="primary" onClick={() => void preview()}>
-          发布
-        </Button>
-        {e.status === 1 && (
-          <Popconfirm title="确定下架？表与列保留" onConfirm={() => void doOffline()}>
-            <Button danger>下架</Button>
-          </Popconfirm>
-        )}
-      </Space>
+    <div className="designer-body designer-simple">
+      <section className="v-panel" style={{ maxWidth: 760 }}>
+        <div className="v-panel-head">基础信息</div>
+        <Form form={form} layout="vertical" className="form-grid">
+          <Form.Item name="name" label="实体名称" rules={[{ required: true, message: '请输入实体名称' }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="title_field" label="标题字段" tooltip="默认 title，列表与关联展示使用">
+            <Input />
+          </Form.Item>
+          <Form.Item name="acl_mode" label="记录级权限">
+            <Select
+              options={[
+                { value: 'all', label: '全部可见' },
+                { value: 'dept', label: '本部门可见' },
+                { value: 'private', label: '仅创建人可见' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item name="remark" label="备注" className="f-full">
+            <Input.TextArea rows={3} />
+          </Form.Item>
+        </Form>
+        <Space style={{ marginTop: 16 }}>
+          <Button type="primary" loading={saving} onClick={() => void onSave()}>
+            保存
+          </Button>
+          <Button onClick={() => void preview()}>发布</Button>
+          {e.status === 1 && (
+            <Popconfirm title="确定下架？表与列保留" onConfirm={() => void doOffline()}>
+              <Button danger>下架</Button>
+            </Popconfirm>
+          )}
+        </Space>
+        <p className="v-meta" style={{ marginTop: 12 }}>
+          发布将根据字段改动生成 DDL 并弹窗预览；已发布实体下架后不可访问。
+        </p>
+      </section>
 
       <Modal
         title="发布预览（仅显示待执行的 DDL）"
@@ -232,8 +287,24 @@ function BaseInfoPanel({ detail, onChanged, onPublished }: { detail: EntityDetai
         okText="确认发布"
         cancelText="取消"
       >
-        {warning && <Typography.Paragraph type="warning">{warning}</Typography.Paragraph>}
-        <pre style={{ background: '#f6f6f6', padding: 12, maxHeight: 420, overflow: 'auto', fontSize: 12 }}>
+        {warning && (
+          <p style={{ color: 'var(--c-warning)', margin: '0 0 8px' }}>
+            <Icon name="warning" size={14} /> {warning}
+          </p>
+        )}
+        <pre
+          style={{
+            background: '#F7F8FA',
+            border: '1px solid var(--c-border)',
+            borderRadius: 4,
+            padding: 12,
+            maxHeight: 420,
+            overflow: 'auto',
+            fontSize: 12,
+            fontFamily: "'Inter','Roboto',monospace",
+            margin: 0,
+          }}
+        >
           {drySql?.join('\n\n') || '（无变更，已是最新结构）'}
         </pre>
       </Modal>
@@ -246,28 +317,44 @@ function FieldPanel({ detail, onChanged }: { detail: EntityDetailDTO; onChanged:
   const [editing, setEditing] = useState<EntityFieldDTO | null>(null)
   const [open, setOpen] = useState(false)
 
-  const columns = [
-    { title: '字段名', dataIndex: 'field', render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+  const columns: ColumnsType<EntityFieldDTO> = [
+    {
+      title: '字段名',
+      dataIndex: 'field',
+      render: (v: string) => <span style={{ fontFamily: "'Inter','Roboto',monospace", color: '#3D4756' }}>{v}</span>,
+    },
     { title: '中文名', dataIndex: 'label' },
-    { title: '类型', dataIndex: 'type', width: 110, render: (v: string) => <Tag>{FIELD_TYPE_LABEL[v] || v}</Tag> },
+    {
+      title: '类型',
+      dataIndex: 'type',
+      width: 110,
+      render: (v: string) => <Tag className="v-tag">{FIELD_TYPE_LABEL[v] || v}</Tag>,
+    },
     {
       title: '必填',
       dataIndex: 'validate_json',
       width: 70,
-      render: (v: Record<string, any>) => (v?.required ? <Tag color="red">必填</Tag> : '—'),
+      render: (v: Record<string, unknown>) =>
+        v?.required ? (
+          <Tag className="v-tag v-tag-orange">必填</Tag>
+        ) : (
+          <span style={{ color: 'var(--c-text-3)' }}>—</span>
+        ),
     },
-    { title: '排序', dataIndex: 'sort', width: 70 },
+    { title: '排序', dataIndex: 'sort', width: 70, align: 'right' },
     {
       title: '状态',
       dataIndex: 'status',
       width: 90,
-      render: (v: number) => (v === 1 ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+      render: (v: number) =>
+        v === 1 ? <Tag className="v-tag v-tag-green">启用</Tag> : <Tag className="v-tag">停用</Tag>,
     },
     {
       title: '操作',
-      width: 160,
-      render: (_: any, row: EntityFieldDTO) => (
-        <Space>
+      width: 150,
+      align: 'right',
+      render: (_, row) => (
+        <span style={{ whiteSpace: 'nowrap' }}>
           <Button
             size="small"
             type="link"
@@ -296,25 +383,34 @@ function FieldPanel({ detail, onChanged }: { detail: EntityDetailDTO; onChanged:
               </Button>
             </Popconfirm>
           )}
-        </Space>
+        </span>
       ),
     },
   ]
 
   return (
-    <div>
-      <Space style={{ marginBottom: 16 }}>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => {
-          setEditing(null)
-          setOpen(true)
-        }}>
-          新增字段
-        </Button>
-        <Typography.Text type="secondary">
+    <div className="designer-body designer-simple">
+      <section className="v-panel">
+        <div className="v-panel-head">
+          字段信息（{detail.fields.length}）
+          <Button
+            type="primary"
+            size="small"
+            icon={<Icon name="add" size={13} />}
+            style={{ marginLeft: 'auto' }}
+            onClick={() => {
+              setEditing(null)
+              setOpen(true)
+            }}
+          >
+            新增字段
+          </Button>
+        </div>
+        <p className="v-meta" style={{ marginBottom: 8 }}>
           已启用字段将映射为实体表列；草稿/下架实体在发布时统一建列，已发布实体新增字段立即加列。
-        </Typography.Text>
-      </Space>
-      <Table rowKey="id" dataSource={detail.fields} columns={columns} pagination={false} size="small" />
+        </p>
+        <Table rowKey="id" size="small" dataSource={detail.fields} columns={columns} pagination={false} />
+      </section>
       {open && (
         <FieldEditorModal
           detail={detail}
@@ -380,9 +476,9 @@ function FieldEditorModal({
     const values = await form.validateFields()
     const payload: {
       label: string
-      validate_json?: Record<string, any>
+      validate_json?: Record<string, unknown>
       options_json?: Array<{ label: string; value: string }>
-      props_json?: Record<string, any>
+      props_json?: Record<string, unknown>
       default_source?: string
       sort?: number
       relation?: Partial<EntityRelationDTO>
@@ -427,7 +523,15 @@ function FieldEditorModal({
   const needsOptions = type === 'select' || type === 'radio' || type === 'checkbox'
 
   return (
-    <Modal title={editing ? '编辑字段' : '新增字段'} open onCancel={onClose} onOk={() => void onSubmit()} confirmLoading={submitting} width={720} destroyOnClose>
+    <Modal
+      title={editing ? '编辑字段' : '新增字段'}
+      open
+      onCancel={onClose}
+      onOk={() => void onSubmit()}
+      confirmLoading={submitting}
+      width={720}
+      destroyOnClose
+    >
       <Form form={form} layout="vertical">
         <Space style={{ display: 'flex' }} align="start">
           <Form.Item
@@ -593,41 +697,65 @@ function RelationPanel({
 }) {
   const fieldLabel = (id: number) => fields.find((f) => f.id === id)?.label || `#${id}`
   return (
-    <Table
-      rowKey="id"
-      dataSource={relations}
-      columns={[
-        { title: '字段', render: (_: any, r: EntityRelationDTO) => fieldLabel(r.field_id) },
-        { title: '类型', dataIndex: 'type', render: (v: string) => (v === 'lookup' ? '关联记录' : '子表') },
-        { title: '目标实体 ID', dataIndex: 'target_entity_id' },
-        { title: '展示字段', dataIndex: 'title_field' },
-        { title: '级联删除', dataIndex: 'cascade_delete', render: (v: boolean) => (v ? <Tag color="red">是</Tag> : '否') },
-      ]}
-      pagination={false}
-      size="small"
-      locale={{ emptyText: '暂无关联关系。在「字段」中新增 lookup / 子表 字段时配置。' }}
-    />
+    <div className="designer-body designer-simple">
+      <section className="v-panel">
+        <div className="v-panel-head">关联关系</div>
+        {relations.length === 0 ? (
+          <div className="state-demo">
+            <Icon name="link" size={32} />
+            <p>暂无关联关系</p>
+            <span className="v-meta">在「字段」中新增 lookup / 子表 字段时配置。</span>
+          </div>
+        ) : (
+          <Table
+            rowKey="id"
+            size="small"
+            dataSource={relations}
+            columns={[
+              { title: '字段', render: (_, r: EntityRelationDTO) => fieldLabel(r.field_id) },
+              { title: '类型', dataIndex: 'type', render: (v: string) => (v === 'lookup' ? '关联记录' : '子表') },
+              { title: '目标实体 ID', dataIndex: 'target_entity_id' },
+              { title: '展示字段', dataIndex: 'title_field' },
+              {
+                title: '级联删除',
+                dataIndex: 'cascade_delete',
+                render: (v: boolean) => (v ? <Tag className="v-tag v-tag-orange">是</Tag> : '否'),
+              },
+            ]}
+            pagination={false}
+          />
+        )}
+      </section>
+    </div>
   )
 }
 
-function AclPanel({ acls }: { acls: Array<Record<string, any>> }) {
-  if (!acls || acls.length === 0) {
-    return <Typography.Paragraph type="secondary">未配置角色权限（无 ACL 行 = 不限角色）。角色权限编辑在系统权限模块接入后开放。</Typography.Paragraph>
-  }
+function AclPanel({ acls }: { acls: Array<Record<string, unknown>> }) {
   return (
-    <Table
-      rowKey="id"
-      dataSource={acls}
-      columns={[
-        { title: '角色', dataIndex: 'role_id' },
-        { title: '查看', dataIndex: 'can_view', render: (v: boolean) => (v ? '✓' : '—') },
-        { title: '新建', dataIndex: 'can_create', render: (v: boolean) => (v ? '✓' : '—') },
-        { title: '编辑', dataIndex: 'can_edit', render: (v: boolean) => (v ? '✓' : '—') },
-        { title: '删除', dataIndex: 'can_delete', render: (v: boolean) => (v ? '✓' : '—') },
-      ]}
-      pagination={false}
-      size="small"
-    />
+    <div className="designer-body designer-simple">
+      <section className="v-panel">
+        <div className="v-panel-head">权限</div>
+        {!acls || acls.length === 0 ? (
+          <p className="v-meta" style={{ margin: 0 }}>
+            未配置角色权限（无 ACL 行 = 不限角色）。角色权限编辑在系统权限模块接入后开放。
+          </p>
+        ) : (
+          <Table
+            rowKey="id"
+            size="small"
+            dataSource={acls}
+            columns={[
+              { title: '角色', dataIndex: 'role_id' },
+              { title: '查看', dataIndex: 'can_view', render: (v: boolean) => (v ? '✓' : '—') },
+              { title: '新建', dataIndex: 'can_create', render: (v: boolean) => (v ? '✓' : '—') },
+              { title: '编辑', dataIndex: 'can_edit', render: (v: boolean) => (v ? '✓' : '—') },
+              { title: '删除', dataIndex: 'can_delete', render: (v: boolean) => (v ? '✓' : '—') },
+            ]}
+            pagination={false}
+          />
+        )}
+      </section>
+    </div>
   )
 }
 
@@ -639,6 +767,7 @@ function DataPanel({ detail }: { detail: EntityDetailDTO }) {
   const [page, setPage] = useState(1)
   const [limit, setLimit] = useState(20)
   const [keyword, setKeyword] = useState('')
+  const [keywordInput, setKeywordInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [lookupOptions, setLookupOptions] = useState<Record<number, Array<{ label: string; value: string }>>>({})
@@ -662,7 +791,6 @@ function DataPanel({ detail }: { detail: EntityDetailDTO }) {
     void reload()
   }, [reload])
 
-  // 预取 lookup 目标实体选项（每个 lookup 字段一批）
   useEffect(() => {
     const lookupFields = detail.fields.filter((f) => f.type === 'lookup')
     const rels = lookupFields
@@ -698,33 +826,45 @@ function DataPanel({ detail }: { detail: EntityDetailDTO }) {
     }
   }
 
-  const columns: Array<Record<string, any>> = [
-    { title: 'ID', dataIndex: 'id', width: 80 },
+  const columns: ColumnsType<RecordRow> = [
+    { title: 'ID', dataIndex: 'id', width: 80, align: 'right' },
     { title: '标题', dataIndex: 'title', ellipsis: true, render: (v: string) => v || '—' },
     ...enabledFields.map((f) => ({
       title: (
         <span>
           {f.label}
-          <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 4 }}>
+          <span className="v-meta" style={{ marginLeft: 4 }}>
             {f.field}
-          </Typography.Text>
+          </span>
         </span>
       ),
       dataIndex: f.field,
       width: 160,
-      render: (_: any, row: RecordRow) =>
+      render: (_: unknown, row: RecordRow) =>
         isEditableType(f.type) ? (
-          <InlineEditableCell entityId={detail.entity.id} field={f} record={row} options={lookupOptions[f.id]} onSaved={() => void reload()} />
+          <InlineEditableCell
+            entityId={detail.entity.id}
+            field={f}
+            record={row}
+            options={lookupOptions[f.id]}
+            onSaved={() => void reload()}
+          />
         ) : (
           <FieldValue field={f} value={row[f.field]} />
         ),
     })),
     { title: '创建人', dataIndex: 'create_uid', width: 90 },
-    { title: '更新时间', dataIndex: 'update_time', width: 170, render: (v: string) => (v ? new Date(v).toLocaleString() : '—') },
+    {
+      title: '更新时间',
+      dataIndex: 'update_time',
+      width: 170,
+      render: (v: string) => (v ? new Date(v).toLocaleString() : '—'),
+    },
     {
       title: '操作',
       width: 90,
-      render: (_: any, row: RecordRow) => (
+      align: 'right',
+      render: (_, row) => (
         <Popconfirm title="确定删除？" onConfirm={() => void doDelete(row.id)}>
           <Button size="small" type="link" danger>
             删除
@@ -735,24 +875,34 @@ function DataPanel({ detail }: { detail: EntityDetailDTO }) {
   ]
 
   return (
-    <div>
-      <Space style={{ marginBottom: 16 }}>
-        <Input.Search
-          placeholder="搜索标题关键字"
-          allowClear
-          style={{ width: 240 }}
-          onSearch={(v) => {
-            setKeyword(v)
-            setPage(1)
-          }}
-        />
-        <Button icon={<ReloadOutlined />} onClick={() => void reload()} />
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawerOpen(true)}>
-          新增记录
-        </Button>
-      </Space>
+    <div className="designer-body designer-simple" style={{ display: 'block' }}>
+      <div className="toolbar">
+        <span className="tb-search-inline">
+          <Icon name="search" size={13} />
+          <input
+            placeholder="搜索标题关键字"
+            value={keywordInput}
+            onChange={(e) => setKeywordInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                setKeyword(keywordInput)
+                setPage(1)
+              }
+            }}
+          />
+        </span>
+        <button type="button" className="icon-btn" title="刷新" onClick={() => void reload()}>
+          <Icon name="refresh" size={15} />
+        </button>
+        <span className="toolbar-right">
+          <Button type="primary" size="small" icon={<Icon name="add" size={13} />} onClick={() => setDrawerOpen(true)}>
+            新增记录
+          </Button>
+        </span>
+      </div>
       <Table
         rowKey="id"
+        size="small"
         loading={loading}
         dataSource={rows}
         columns={columns}
@@ -799,7 +949,7 @@ function CreateRecordDrawer({
   onCreated: () => void
 }) {
   const { message } = App.useApp()
-  const [values, setValues] = useState<Record<string, any>>({})
+  const [values, setValues] = useState<Record<string, unknown>>({})
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -822,7 +972,18 @@ function CreateRecordDrawer({
   }
 
   return (
-    <Drawer title={`新增记录：${detail.entity.name}`} width={480} open={open} onClose={onClose} extra={<Button type="primary" loading={saving} onClick={() => void doCreate()}>保存</Button>} destroyOnClose>
+    <Drawer
+      title={`新增记录：${detail.entity.name}`}
+      width={440}
+      open={open}
+      onClose={onClose}
+      extra={
+        <Button type="primary" loading={saving} onClick={() => void doCreate()}>
+          保存
+        </Button>
+      }
+      destroyOnClose
+    >
       <Form layout="vertical">
         {fields.map((f) => (
           <Form.Item key={f.id} label={`${f.label}（${f.field}）`} required={!!f.validate_json?.required}>
@@ -836,5 +997,302 @@ function CreateRecordDrawer({
         ))}
       </Form>
     </Drawer>
+  )
+}
+
+// 布局配置：v3 三栏设计器（组件面板 + 画布 + 属性面板），一期为可视化演示，无后端持久化。
+interface CanvasBlock {
+  id: string
+  label: string
+  kind: 'skeleton' | 'detail'
+}
+
+const CANVAS_BLOCKS: CanvasBlock[] = [
+  { id: 'stage', label: '阶段推进组件', kind: 'skeleton' },
+  { id: 'approval', label: '审批流组件', kind: 'skeleton' },
+  { id: 'bizflow', label: '业务流程组件', kind: 'skeleton' },
+  { id: 'detail', label: '详细信息', kind: 'detail' },
+]
+
+const PALETTE_GROUPS: Array<{ key: string; label: string; tabs?: string[]; items: string[] }> = [
+  {
+    key: 'common',
+    label: '通用组件',
+    items: [
+      '标题和按钮', '摘要信息', '相关团队', '动态', '详细信息', '修改记录', '业务流程', '审批流程',
+      '嵌入页面', '图表', '电子签', '通用关联组件', '表格组件', '文本框', '关键信息', '驾驶舱',
+      '业务流程组件', '阶段推进器组件', '审批流组件', '轮廓图', '富文本',
+    ],
+  },
+  { key: 'ai', label: 'AI 组件', items: ['AI Chat', 'AI洞察', 'AI产物'] },
+  { key: 'container', label: '容器', items: ['页签容器', '栅格容器'] },
+  {
+    key: 'field',
+    label: '字段信息',
+    tabs: ['字段', '(0)隐藏的字段'],
+    items: [
+      '单行文本', '多行文本', '长文本', '富文本', '协同富文本', '单选', '多选', '数字', '金额',
+      '日期', '时间', '日期时间', '手机', '图片', '附件', '大附件', '邮箱', '布尔值', '百分数',
+      '网址', '查找关联', '查找关联(多选)', '自增编号', '计算字段', '部门', '外部部门', '部门(多选)',
+      '人员', '人员(多选)', '外部人员', '定位', '主从关系', '统计字段', '签名字段', '引用字段',
+      '日期范围', '评星', '视频', '预约时间段', '支付(收款)组件', '签到组件', '地区定位', '字段分组',
+    ],
+  },
+]
+
+function LayoutDesigner() {
+  const { message } = App.useApp()
+  const [query, setQuery] = useState('')
+  const [paletteTab, setPaletteTab] = useState(0)
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
+  const [selectedBlock, setSelectedBlock] = useState<string | null>('bizflow')
+  const [propsTab, setPropsTab] = useState<'global' | 'attr'>('global')
+
+  const groupOpen = (key: string) => openGroups[key] !== false
+
+  const selectBlock = (id: string) => {
+    setSelectedBlock(id)
+    setPropsTab('attr')
+  }
+
+  const paletteHtml = (
+    <aside className="palette">
+      <div className="palette-head">
+        <span>组件</span>
+        <button type="button" className="icon-btn" aria-label="收起">
+          <Icon name="close" size={15} />
+        </button>
+      </div>
+      <div className="palette-search">
+        <Icon name="search" size={13} />
+        <input placeholder="搜索组件" value={query} onChange={(e) => setQuery(e.target.value)} />
+      </div>
+      <div className="palette-groups">
+        {PALETTE_GROUPS.map((group) => {
+          const matched =
+            !query ||
+            group.label.includes(query) ||
+            group.items.some((item) => item.includes(query))
+          if (!matched) return null
+          const open = groupOpen(group.key)
+          const items = group.items.filter((item) => !query || item.includes(query))
+          return (
+            <div key={group.key} className="pg-group">
+              <button
+                type="button"
+                className="pg-head"
+                onClick={() => setOpenGroups((prev) => ({ ...prev, [group.key]: !groupOpen(group.key) }))}
+              >
+                <Icon name={open ? 'arrow_drop_down' : 'chevron_right'} size={14} />
+                <span>{group.label}</span>
+              </button>
+              {group.tabs && open && (
+                <div className="pg-subtabs">
+                  {group.tabs.map((t, index) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className={`pg-subtab${paletteTab === index ? ' is-active' : ''}`}
+                      onClick={() => setPaletteTab(index)}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {open && (
+                <div className="pg-grid">
+                  {items.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      className="pg-btn"
+                      onClick={() => message.info(`已添加组件「${item}」（演示）`)}
+                    >
+                      {item}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </aside>
+  )
+
+  const selected = CANVAS_BLOCKS.find((b) => b.id === selectedBlock) || null
+
+  const propsBody =
+    propsTab === 'global' ? (
+      <>
+        <label className="v-meta" style={{ display: 'block', marginBottom: 4 }}>
+          <span style={{ color: 'var(--c-primary)' }}>*</span> 布局名称
+        </label>
+        <Input defaultValue="默认布局" />
+        <label className="v-meta" style={{ display: 'block', margin: '10px 0 4px' }}>
+          <span style={{ color: 'var(--c-primary)' }}>*</span> API Name
+        </label>
+        <Input defaultValue="default_layout" />
+        <label className="v-meta" style={{ display: 'block', margin: '10px 0 4px' }}>
+          布局描述
+        </label>
+        <Input.TextArea rows={2} defaultValue="详情页默认布局" />
+        <label className="v-meta" style={{ display: 'block', margin: '10px 0 4px' }}>
+          布局
+        </label>
+        <div className="layout-pick">
+          <span className="lp-thumb">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span>上左右右布局</span>
+          <Button type="primary" size="small">
+            更改
+          </Button>
+        </div>
+        <label className="v-meta" style={{ display: 'block', margin: '10px 0 4px' }}>
+          PC端详情页PWC插件
+        </label>
+        <Select options={[{ value: 'off', label: '不启用' }, { value: 'on', label: '启用' }]} defaultValue="off" style={{ width: '100%' }} />
+        <label className="v-meta" style={{ display: 'block', margin: '10px 0 4px' }}>
+          移动端详情页布局
+        </label>
+        <Select
+          options={[{ value: 'follow', label: '跟随PC端' }, { value: 'custom', label: '独立配置' }]}
+          defaultValue="follow"
+          style={{ width: '100%' }}
+        />
+        <div className="f-switch-line">
+          <span>字段布局</span>
+          <Switch defaultChecked size="small" />
+        </div>
+      </>
+    ) : selected ? (
+      <>
+        <div className="attr-block-name">{selected.label}</div>
+        <div className="f-switch-line" style={{ paddingTop: 0 }}>
+          <span>显示标题</span>
+          <Switch defaultChecked size="small" />
+        </div>
+        <label className="v-meta" style={{ display: 'block', margin: '10px 0 4px' }}>
+          宽度
+        </label>
+        <Select
+          options={[
+            { value: 'full', label: '整行' },
+            { value: 'half', label: '1/2' },
+            { value: 'third', label: '1/3' },
+          ]}
+          defaultValue="full"
+          style={{ width: '100%' }}
+        />
+        <Button
+          danger
+          size="small"
+          icon={<Icon name="delete" size={13} />}
+          style={{ marginTop: 12, alignSelf: 'flex-start' }}
+          onClick={() => message.warning('已移除组件（演示）')}
+        >
+          移除组件
+        </Button>
+      </>
+    ) : (
+      <p className="v-meta">请选择画布中的组件</p>
+    )
+
+  return (
+    <div className="designer-body">
+      {paletteHtml}
+      <div className="canvas">
+        {CANVAS_BLOCKS.map((block) => {
+          const isSelected = block.id === selectedBlock
+          let inner: ReactNode
+          if (block.kind === 'detail') {
+            inner = (
+              <>
+                <div className="cv-detail-tabs">
+                  <span className="is-active">详细信息</span>
+                  <span>业务流程</span>
+                  <span>审批流程</span>
+                </div>
+                <div className="cv-sec">基本信息</div>
+                <div className="cv-fields">
+                  <div className="cv-field">
+                    <label>名称</label>
+                    <input value="自定义对象(示例)" readOnly />
+                  </div>
+                  <div className="cv-field">
+                    <label>项目代号</label>
+                    <input value="N4-009249" readOnly />
+                  </div>
+                  <div className="cv-field">
+                    <label>负责人</label>
+                    <input value="张伟" readOnly />
+                  </div>
+                  <div className="cv-field">
+                    <label>所属部门</label>
+                    <input value="模式生物中心" readOnly />
+                  </div>
+                </div>
+                <div className="cv-sec">系统信息</div>
+                <div className="cv-fields">
+                  <div className="cv-field">
+                    <label>创建人</label>
+                    <input value="张伟" readOnly />
+                  </div>
+                  <div className="cv-field">
+                    <label>创建时间</label>
+                    <input value="2026-12-05 14:32" readOnly />
+                  </div>
+                </div>
+              </>
+            )
+          } else {
+            inner = (
+              <div className="cv-skel">
+                <i style={{ width: '42%' }} />
+                <i style={{ width: '78%' }} />
+                <i style={{ width: '64%' }} />
+              </div>
+            )
+          }
+          return (
+            <div
+              key={block.id}
+              className={`cv-block${isSelected ? ' is-selected' : ''}`}
+              onClick={() => selectBlock(block.id)}
+            >
+              {isSelected && <em className="cv-tag">{block.label}</em>}
+              <div className="cv-block-head">
+                <Icon name="drag_indicator" size={13} />
+                <span>{block.label}</span>
+              </div>
+              {inner}
+            </div>
+          )
+        })}
+      </div>
+      <aside className="props">
+        <div className="props-tabs">
+          <button
+            type="button"
+            className={`props-tab${propsTab === 'global' ? ' is-active' : ''}`}
+            onClick={() => setPropsTab('global')}
+          >
+            全局
+          </button>
+          <button
+            type="button"
+            className={`props-tab${propsTab === 'attr' ? ' is-active' : ''}`}
+            onClick={() => setPropsTab('attr')}
+          >
+            属性
+          </button>
+        </div>
+        <div className="props-body">{propsBody}</div>
+      </aside>
+    </div>
   )
 }

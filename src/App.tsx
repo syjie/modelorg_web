@@ -5,6 +5,7 @@ import Dashboard from './pages/Dashboard'
 import EntityDesign from './pages/Entity/Design'
 import EntityList from './pages/Entity'
 import Login from './pages/Login'
+import Settings from './pages/Settings'
 import RequireAuth from './layouts/RequireAuth'
 
 export default function App() {
@@ -17,6 +18,7 @@ export default function App() {
             <Route path="/" element={<Dashboard />} />
             <Route path="/entity" element={<EntityList />} />
             <Route path="/entity/:id" element={<EntityDesign />} />
+            <Route path="/settings" element={<Settings />} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

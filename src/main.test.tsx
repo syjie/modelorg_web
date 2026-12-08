@@ -55,16 +55,16 @@ describe('根组件 antd App 上下文', () => {
     })
     document.body.innerHTML = '<div id="root"></div>'
     await import('./main')
-    expect(await screen.findByRole('heading', { name: 'ModelOrg 登录' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '欢迎登录' })).toBeTruthy()
 
-    fireEvent.change(screen.getByPlaceholderText('用户名'), { target: { value: 'admin' } })
-    fireEvent.change(screen.getByPlaceholderText('密码'), { target: { value: 'admin123' } })
+    fireEvent.change(screen.getByPlaceholderText('请输入账号'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByPlaceholderText('请输入密码'), { target: { value: 'admin123' } })
     fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }))
 
     // message.success 能真正执行（缺上下文时这里是 TypeError，导航被阻断）
     expect(await screen.findByText('登录成功', undefined, { timeout: 2000 })).toBeTruthy()
     await waitFor(() => expect(window.location.pathname).toBe('/'), { timeout: 2000 })
-    expect(await screen.findByText(/欢迎，超级管理员/)).toBeTruthy()
+    expect(await screen.findByText(/超级管理员，早上好/)).toBeTruthy()
     rootInstance?.unmount()
   })
 })
