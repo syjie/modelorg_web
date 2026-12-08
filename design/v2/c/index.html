@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ModelOrg 设计稿 C · 紧凑工作台型（Material 3）</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="tokens/tokens.css" />
+  <link rel="stylesheet" href="../shared/base.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app"></div>
+  <div id="overlay-root"></div>
+  <div id="toast-root" class="toast-wrap"></div>
+
+  <script src="../shared/icons.js"></script>
+  <script src="../shared/data.js"></script>
+  <script src="../shared/core.js"></script>
+  <script>
+    window.Core.boot({
+      id: 'c',
+      name: 'C · 紧凑工作台型',
+      brand: 'ModelOrg',
+      loginSub: '后台管理系统 · 高效工作台',
+      densityLabel: '高密度 · 紧凑工作台',
+      foot: 'modelorg_web · design v2 · C（琥珀暖橙 #E0710B）',
+      layout: {
+        mode: 'sidebar',
+        fab: true,
+        topbarTitle: true,
+        nav: [
+          { key: '/', label: '工作台', icon: 'space_dashboard' },
+          { key: '/entity', label: '实体', icon: 'database' },
+          { key: '/flow', label: '流程', icon: 'account_tree', disabled: true },
+          { key: '/components', label: '组件状态', icon: 'component_exchange', proto: true },
+        ],
+      },
+    });
+  </script>
+</body>
+</html>

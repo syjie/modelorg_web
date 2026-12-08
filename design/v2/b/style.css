@@ -1,0 +1,124 @@
+/* ============================================================
+   B · 呼吸留白型（莫兰迪青绿 #4C8577 系 · 宽 Drawer · 松弛密度）
+   气质：低饱和青绿 + 浅底大留白，圆角更柔、字重更轻，
+         强调从容的阅读节奏，适合偏观察/审批类场景。
+   ============================================================ */
+:root {
+  --font-body: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'Inter', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-body-size: 14px;
+  --font-small: 13px;
+  --font-label: 13.5px;
+  --font-btn: 14px;
+  --font-input: 14.5px;
+  --font-table: 14px;
+  --title-size: 30px;
+  --topbar-title-size: 20px;
+
+  --color-primary: var(--md-sys-color-primary);
+  --color-primary-hover: var(--md-ref-palette-primary30);
+  --color-primary-active: var(--md-ref-palette-primary20);
+  --color-primary-hover-bg: rgba(8, 107, 90, 0.08);
+  --color-primary-active-bg: rgba(8, 107, 90, 0.14);
+  --color-primary-light: var(--md-ref-palette-primary80);
+  --color-on-primary: var(--md-sys-color-onPrimary);
+  --color-primary-container: var(--md-sys-color-primaryContainer);
+  --color-primary-container-hover: var(--md-ref-palette-primary80);
+  --color-on-primary-container: var(--md-sys-color-onPrimaryContainer);
+  --color-secondary-container: var(--md-sys-color-secondaryContainer);
+  --color-secondary-container-hover: var(--md-ref-palette-secondary80);
+  --color-on-secondary-container: var(--md-sys-color-onSecondaryContainer);
+  --color-surface: var(--md-sys-color-surface);
+  --color-surface-container-low: var(--md-sys-color-surfaceContainerLow);
+  --color-surface-container: var(--md-sys-color-surfaceContainer);
+  --color-surface-container-high: var(--md-sys-color-surfaceContainerHigh);
+  --color-surface-container-highest: var(--md-sys-color-surfaceContainerHighest);
+  --color-bg: var(--md-sys-color-background);
+  --color-text: var(--md-sys-color-onSurface);
+  --color-text-2: var(--md-sys-color-onSurfaceVariant);
+  --color-text-3: var(--md-sys-color-outline);
+  --color-outline: var(--md-sys-color-outline);
+  --color-outline-variant: var(--md-sys-color-outlineVariant);
+  --color-error: var(--md-sys-color-error);
+  --color-error-hover-bg: rgba(186, 26, 26, 0.08);
+  --color-error-container: var(--md-sys-color-errorContainer);
+  --color-on-error-container: var(--md-sys-color-onErrorContainer);
+  --color-inverse-surface: var(--md-sys-color-inverseSurface);
+  --color-inverse-on-surface: var(--md-sys-color-inverseOnSurface);
+  --color-scrim: var(--md-sys-color-scrim);
+  --color-success: #176b4b;
+  --color-success-container: #a4f3ca;
+  --color-success-on-container: #002113;
+  --color-warning: #875300;
+  --color-warning-container: #ffddb9;
+  --color-warning-on-container: #2b1700;
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 24px;
+  --radius-xl: 32px;
+  --ctrl-r: 12px;
+  --btn-r: 999px;
+  --elev-1: 0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px 1px rgba(0, 0, 0, 0.04);
+  --elev-3: 0 1px 3px 1px rgba(0, 0, 0, 0.12), 0 10px 28px rgba(0, 0, 0, 0.10);
+  --elev-4: 0 2px 6px 2px rgba(0, 0, 0, 0.14), 0 16px 40px rgba(0, 0, 0, 0.12);
+
+  --nav-w: 280px;
+  --nav-bg: var(--md-sys-color-surfaceContainerLow);
+  --nav-fg: var(--md-sys-color-onSurface);
+  --nav-line: var(--md-sys-color-outlineVariant);
+  --nav-brand-h: 80px;
+  --nav-brand-pad: 24px 24px 12px;
+  --nav-menu-pad: 12px 16px;
+  --nav-gap: 4px;
+  --nav-ico-size: 22px;
+  --nav-label-size: 15px;
+  --topbar-h: 72px;
+  --page-x: 36px;
+  --page-y: 32px;
+  --gap: 20px;
+  --page-max: 1180px;
+  --ctrl-h: 48px;
+  --ctrl-h-sm: 36px;
+  --btn-pad-x: 24px;
+  --cell-y: 15px;
+  --cell-x: 20px;
+  --panel-pad-x: 24px;
+  --panel-pad-y: 18px;
+  --stat-pad: 22px;
+  --stat-num-size: 30px;
+  --phase-li-pad: 15px 0;
+  --login-w: 460px;
+}
+
+/* --- 布局结构：M3 宽 Navigation Drawer（浅色） --- */
+.shell[data-mode="drawer"] .nav { border-right: 1px solid var(--color-outline-variant); }
+.shell[data-mode="drawer"] .nav-brand { gap: 12px; }
+.shell[data-mode="drawer"] .brand-mark { width: 36px; height: 36px; border-radius: 14px; font-size: 18px; }
+.shell[data-mode="drawer"] .brand-name { font-size: 16px; }
+.shell[data-mode="drawer"] .nav-item {
+  padding: 0 18px; min-height: 52px;
+  border-radius: 999px;
+  color: var(--color-text-2);
+}
+.shell[data-mode="drawer"] .nav-item:hover { background: var(--color-surface-container-highest); color: var(--color-text); }
+.shell[data-mode="drawer"] .nav-item.active { background: var(--color-primary-container); color: var(--color-on-primary-container); }
+.shell[data-mode="drawer"] .nav-ico { font-size: 22px; }
+.shell[data-mode="drawer"] .nav-label { font-size: 15px; }
+.shell[data-mode="drawer"] .nav-foot { border-top: 1px solid var(--color-outline-variant); font-size: 12px; padding: 18px 24px; }
+
+/* 顶栏：浅色大标题 */
+.shell[data-mode="drawer"] .topbar { background: transparent; border-bottom: none; padding-top: 24px; height: auto; }
+.shell[data-mode="drawer"] .topbar-title { font-size: 20px; }
+
+/* 内容：大留白 */
+.shell[data-mode="drawer"] .page-title { letter-spacing: 0.1px; }
+.shell[data-mode="drawer"] .panel { border-radius: 24px; }
+
+/* 登录：大圆角浅卡 */
+.shell[data-mode="drawer"] .login-panel { border-radius: 32px; padding: 48px 40px 40px; }
+.shell[data-mode="drawer"] .login-title { font-size: 30px; }
+.shell[data-mode="drawer"] .login-hint { border-radius: 16px; }
+
+/* 统计：呼吸感 */
+.shell[data-mode="drawer"] .stat-item { border-radius: 24px; }
