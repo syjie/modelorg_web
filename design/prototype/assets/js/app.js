@@ -1184,7 +1184,7 @@
         '<button class="btn" id="c-loading" data-action="c-loading-btn">点击看 loading</button></div>' +
         '<div class="state-note">禁用态无阴影、文字置灰；loading 显示旋转图标并保留文字。</div></div>') +
       section('table', '表格 Table', '' +
-        '<div class="demo-box"><h4>数据表格（hover 行）</h4>' +
+        '<div class="demo-box demo-box-wide"><h4>数据表格（hover 行）</h4>' +
         '<div class="table-wrap"><table class="tbl"><thead><tr><th>实体名称</th><th>API 名称</th><th>状态</th><th class="num">版本</th><th>操作</th></tr></thead><tbody>' +
         '<tr><td><a class="link">客户</a></td><td><span class="code">customer</span></td><td><span class="tag tag-success">已发布</span></td><td class="num">v3</td><td class="actions"><button class="btn btn-text btn-sm">设计</button></td></tr>' +
         '<tr><td><a class="link">订单</a></td><td><span class="code">order</span></td><td><span class="tag tag-success">已发布</span></td><td class="num">v2</td><td class="actions"><button class="btn btn-text btn-sm">设计</button></td></tr>' +

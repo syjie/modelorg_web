@@ -668,6 +668,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .demo-section > h3 .ico { color: var(--color-text-tertiary); font-size: 16px; }
 .demo-row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 12px; }
 .demo-box { background: #fff; border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: 20px; flex: 1; min-width: 300px; }
+.demo-box-wide { flex: 1 1 100%; }
 .demo-box h4 { font-size: 13px; font-weight: 600; color: var(--color-text-secondary); margin: 0 0 12px; }
 .demo-box .state-note { font-size: 12px; color: var(--color-text-tertiary); margin-top: 8px; }
 .demo-box .table-wrap { overflow-x: auto; }
