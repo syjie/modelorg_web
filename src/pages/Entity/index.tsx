@@ -279,10 +279,17 @@ export default function EntityList() {
         onOk={() => void onCreate()}
         confirmLoading={creating}
         onCancel={() => setModalOpen(false)}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical" initialValues={{ acl_mode: 'all', title_field: 'title' }}>
-          <Form.Item name="name" label="实体名称" rules={[{ required: true, message: '请输入实体名称' }]}>
+          <Form.Item
+            name="name"
+            label="实体名称"
+            rules={[
+              { required: true, message: '实体名称不能为空' },
+              { max: 64, message: '实体名称不能超过 64 个字符' },
+            ]}
+          >
             <Input placeholder="如：客户" />
           </Form.Item>
           <Form.Item
@@ -290,7 +297,7 @@ export default function EntityList() {
             label="API 名称（小写字母/数字/下划线，发布后不可修改）"
             rules={[
               { required: true, message: '请输入 API 名称' },
-              { pattern: /^[a-z][a-z0-9_]{1,63}$/, message: '仅小写字母开头，2-64 位' },
+              { pattern: /^[a-z][a-z0-9_]{1,63}$/, message: 'API 名称不合法：小写字母开头，仅允许小写字母/数字/下划线，2-64 位' },
             ]}
           >
             <Input placeholder="如：customer" />
