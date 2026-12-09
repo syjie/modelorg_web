@@ -51,6 +51,16 @@ export default function InlineEditableCell({ entityId, field, record, options, o
     if (saving) {
       return
     }
+    // 空值不提交：后端对空字段跳过更新（不支持“清空”语义），UI 上直接提示并保持原值。
+    if (
+      draft == null ||
+      draft === '' ||
+      (Array.isArray(draft) && draft.length === 0)
+    ) {
+      message.warning('内容为空，未保存')
+      setEditing(false)
+      return
+    }
     setSaving(true)
     try {
       if (JSON.stringify(draft) !== JSON.stringify(editValue())) {

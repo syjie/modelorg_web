@@ -46,21 +46,37 @@ const DESIGNER_TABS: Array<{ key: string; label: string }> = [
   { key: 'acl', label: '权限' },
 ]
 
+// 记录标题列：title 为系统标准列，不在业务字段列表中，行内编辑经 InlineEditableCell
+// 直接提交 fields.title（后端 design-20261208-09 放开 title 更新后即通路）。
+const TITLE_FIELD: EntityFieldDTO = {
+  id: -1,
+  entity_id: -1,
+  field: 'title',
+  type: 'input',
+  label: '标题',
+  default_source: '',
+  sort: 0,
+  status: 1,
+  is_system: true,
+}
+
 export default function EntityDesign() {
   const { id } = useParams()
   const entityId = Number(id)
   const navigate = useNavigate()
   const { message } = App.useApp()
   const [detail, setDetail] = useState<EntityDetailDTO | null>(null)
+  const [loadError, setLoadError] = useState('')
   const [activeTab, setActiveTab] = useState('base')
 
   const load = useCallback(async () => {
+    setLoadError('')
     try {
       setDetail(await fetchEntityDetail(entityId))
     } catch (e) {
-      message.error(e instanceof Error ? e.message : '加载失败')
+      setLoadError(e instanceof Error ? e.message : '加载失败')
     }
-  }, [entityId, message])
+  }, [entityId])
 
   useEffect(() => {
     void load()
@@ -69,6 +85,39 @@ export default function EntityDesign() {
   const onPublished = () => {
     void load()
     message.success('发布成功')
+  }
+
+  // 路径参数非法或实体不存在：展示错误态，提供返回列表/重试入口，避免永久加载。
+  const invalidId = !Number.isInteger(entityId) || entityId <= 0
+  if (loadError || invalidId) {
+    const notFound = /不存在/.test(loadError)
+    return (
+      <div>
+        <Button type="text" icon={<Icon name="arrow_back" size={14} />} onClick={() => navigate('/entity')}>
+          返回
+        </Button>
+        <div className="state-demo is-error">
+          <Icon name="error" size={36} />
+          <p>{invalidId || notFound ? '实体不存在或已被删除' : '实体加载失败'}</p>
+          <span className="v-meta">{invalidId ? '访问地址无效' : loadError}</span>
+          <Space style={{ marginTop: 8 }}>
+            <Button type="primary" onClick={() => navigate('/entity')}>
+              返回实体列表
+            </Button>
+            {!invalidId && (
+              <Button
+                onClick={() => {
+                  setDetail(null)
+                  void load()
+                }}
+              >
+                重试
+              </Button>
+            )}
+          </Space>
+        </div>
+      </div>
+    )
   }
 
   if (!detail) {
@@ -242,7 +291,14 @@ function BaseInfoPanel({
       <section className="v-panel" style={{ maxWidth: 760 }}>
         <div className="v-panel-head">基础信息</div>
         <Form form={form} layout="vertical" className="form-grid">
-          <Form.Item name="name" label="实体名称" rules={[{ required: true, message: '请输入实体名称' }]}>
+          <Form.Item
+            name="name"
+            label="实体名称"
+            rules={[
+              { required: true, message: '实体名称不能为空' },
+              { max: 64, message: '实体名称不能超过 64 个字符' },
+            ]}
+          >
             <Input />
           </Form.Item>
           <Form.Item name="title_field" label="标题字段" tooltip="默认 title，列表与关联展示使用">
@@ -530,7 +586,7 @@ function FieldEditorModal({
       onOk={() => void onSubmit()}
       confirmLoading={submitting}
       width={720}
-      destroyOnClose
+      destroyOnHidden
     >
       <Form form={form} layout="vertical">
         <Space style={{ display: 'flex' }} align="start">
@@ -539,13 +595,13 @@ function FieldEditorModal({
             label="字段名"
             style={{ width: 220 }}
             rules={[
-              { required: true, message: '必填' },
-              { pattern: /^[a-z][a-z0-9_]{1,63}$/, message: '小写字母开头，2-64 位' },
+              { required: true, message: '请输入字段名' },
+              { pattern: /^[a-z][a-z0-9_]{1,63}$/, message: '字段名不合法：小写字母开头，仅允许小写字母/数字/下划线，2-64 位' },
             ]}
           >
             <Input disabled={!!editing && published} placeholder="如：customer_name" />
           </Form.Item>
-          <Form.Item name="type" label="类型" style={{ width: 200 }} rules={[{ required: true, message: '必选' }]}>
+          <Form.Item name="type" label="类型" style={{ width: 200 }} rules={[{ required: true, message: '请选择字段类型' }]}>
             <Select
               disabled={!!editing && published}
               options={FIELD_TYPES.map((t) => ({ value: t.type, label: `${t.label}（${t.type}）` }))}
@@ -554,7 +610,12 @@ function FieldEditorModal({
               placeholder="选择字段类型"
             />
           </Form.Item>
-          <Form.Item name="label" label="中文名" style={{ width: 220 }} rules={[{ required: true, message: '必填' }]}>
+          <Form.Item
+            name="label"
+            label="中文名"
+            style={{ width: 220 }}
+            rules={[{ required: true, message: '字段中文名（label）不能为空' }]}
+          >
             <Input placeholder="如：客户名称" />
           </Form.Item>
         </Space>
@@ -828,7 +889,19 @@ function DataPanel({ detail }: { detail: EntityDetailDTO }) {
 
   const columns: ColumnsType<RecordRow> = [
     { title: 'ID', dataIndex: 'id', width: 80, align: 'right' },
-    { title: '标题', dataIndex: 'title', ellipsis: true, render: (v: string) => v || '—' },
+    {
+      title: '标题',
+      dataIndex: 'title',
+      ellipsis: true,
+      render: (_: unknown, row: RecordRow) => (
+        <InlineEditableCell
+          entityId={detail.entity.id}
+          field={TITLE_FIELD}
+          record={row}
+          onSaved={() => void reload()}
+        />
+      ),
+    },
     ...enabledFields.map((f) => ({
       title: (
         <span>
@@ -949,16 +1022,32 @@ function CreateRecordDrawer({
   onCreated: () => void
 }) {
   const { message } = App.useApp()
-  const [values, setValues] = useState<Record<string, unknown>>({})
+  const [form] = Form.useForm<Record<string, unknown>>()
   const [saving, setSaving] = useState(false)
+  // 默认标题列实体（title_field 为空或 title）提供「标题」输入，与记录标题联动；
+  // 自定义 title_field 实体的标题由该字段推导，字段输入即标题。
+  const showTitleInput = !detail.entity.title_field || detail.entity.title_field === 'title'
 
   useEffect(() => {
     if (open) {
-      setValues({})
+      form.resetFields()
     }
-  }, [open])
+  }, [open, form])
 
   const doCreate = async () => {
+    let values: Record<string, unknown>
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
+    // 禁止全空提交：至少填写标题或任一字段（后端对全空记录无校验，前端兜底）。
+    const isEmptyValue = (v: unknown): boolean =>
+      v == null || v === '' || (Array.isArray(v) && v.length === 0)
+    if (Object.values(values).every(isEmptyValue)) {
+      message.warning('请至少填写一项内容再保存')
+      return
+    }
     setSaving(true)
     try {
       await createRecord(detail.entity.id, values)
@@ -982,21 +1071,65 @@ function CreateRecordDrawer({
           保存
         </Button>
       }
-      destroyOnClose
+      destroyOnHidden
     >
-      <Form layout="vertical">
-        {fields.map((f) => (
-          <Form.Item key={f.id} label={`${f.label}（${f.field}）`} required={!!f.validate_json?.required}>
-            <FieldInput
-              field={f}
-              value={values[f.field]}
-              options={lookupOptions[f.id]}
-              onChange={(v) => setValues((prev) => ({ ...prev, [f.field]: v }))}
-            />
+      <Form form={form} layout="vertical">
+        {showTitleInput && (
+          <Form.Item name="title" label="标题">
+            <Input placeholder="记录标题，留空则取首个非空字段内容" />
           </Form.Item>
+        )}
+        {fields.map((f) => (
+          <DrawerFieldItem key={f.id} field={f} options={lookupOptions[f.id]} />
         ))}
       </Form>
     </Drawer>
+  )
+}
+
+// 抽屉内字段表单项：required 规则消息与后端口径一致（「{label} 必填」），
+// switch 经 valuePropName 接入 Form，由桥接组件转回 FieldInput 的 value 契约。
+function DrawerFieldItem({
+  field,
+  options,
+}: {
+  field: EntityFieldDTO
+  options?: Array<{ label: string; value: string }>
+}) {
+  const required = !!field.validate_json?.required
+  return (
+    <Form.Item
+      name={field.field}
+      label={`${field.label}（${field.field}）`}
+      required={required}
+      rules={required ? [{ required: true, message: `${field.label} 必填` }] : []}
+      valuePropName={field.type === 'switch' ? 'checked' : undefined}
+    >
+      <FieldInputBridge field={field} options={options} />
+    </Form.Item>
+  )
+}
+
+function FieldInputBridge({
+  field,
+  value,
+  checked,
+  onChange,
+  options,
+}: {
+  field: EntityFieldDTO
+  value?: unknown
+  checked?: boolean
+  onChange?: (v: unknown) => void
+  options?: Array<{ label: string; value: string }>
+}) {
+  return (
+    <FieldInput
+      field={field}
+      value={field.type === 'switch' ? checked : value}
+      onChange={(v) => onChange?.(v)}
+      options={options}
+    />
   )
 }
 
