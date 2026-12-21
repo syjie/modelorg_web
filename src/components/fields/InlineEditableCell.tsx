@@ -6,7 +6,7 @@ import type { EntityFieldDTO, RecordRow } from '../../api/entity'
 import { updateRecord } from '../../api/entity'
 import FieldInput from './FieldInput'
 import FieldValue from './FieldValue'
-import { isEditableType } from './types'
+import { isInlineEditableField } from './types'
 
 export interface InlineEditableCellProps {
   entityId: number
@@ -23,7 +23,7 @@ export default function InlineEditableCell({ entityId, field, record, options, o
   const [draft, setDraft] = useState<any>(undefined)
   const [saving, setSaving] = useState(false)
 
-  const editable = isEditableType(field.type)
+  const editable = isInlineEditableField(field)
 
   const editValue = (): any => {
     if (field.type === 'lookup') {
@@ -49,16 +49,6 @@ export default function InlineEditableCell({ entityId, field, record, options, o
 
   const save = async () => {
     if (saving) {
-      return
-    }
-    // 空值不提交：后端对空字段跳过更新（不支持“清空”语义），UI 上直接提示并保持原值。
-    if (
-      draft == null ||
-      draft === '' ||
-      (Array.isArray(draft) && draft.length === 0)
-    ) {
-      message.warning('内容为空，未保存')
-      setEditing(false)
       return
     }
     setSaving(true)
@@ -109,8 +99,22 @@ export default function InlineEditableCell({ entityId, field, record, options, o
         onChange={setDraft}
         options={options}
       />
-      <Button size="small" type="text" icon={<CheckOutlined />} loading={saving} onClick={() => void save()} />
-      <Button size="small" type="text" icon={<CloseOutlined />} disabled={saving} onClick={cancel} />
+      <Button
+        size="small"
+        type="text"
+        aria-label="保存编辑"
+        icon={<CheckOutlined />}
+        loading={saving}
+        onClick={() => void save()}
+      />
+      <Button
+        size="small"
+        type="text"
+        aria-label="取消编辑"
+        icon={<CloseOutlined />}
+        disabled={saving}
+        onClick={cancel}
+      />
     </Space.Compact>
   )
 }

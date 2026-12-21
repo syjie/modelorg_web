@@ -26,7 +26,7 @@ export default function Login() {
       const me = await fetchMe()
       setUser(me)
       message.success('登录成功')
-      navigate('/', { replace: true })
+      navigate('/app', { replace: true })
     } catch (err) {
       message.error(err instanceof Error ? err.message : '登录失败')
     } finally {

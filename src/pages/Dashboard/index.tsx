@@ -1,109 +1,180 @@
-import { Button } from 'antd'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { App, Button, Empty, Spin, Tag } from 'antd'
 
-import { useAuthStore } from '../../store/auth'
+import { fetchDashboardSummary, type DashboardSummary } from '../../api/dashboard'
 import Icon, { type IconName } from '../../components/icons'
+import { useAuthStore } from '../../store/auth'
+import { errorMessage } from '../../utils/error'
+import { FLOW_INSTANCE_STATUS_META } from '../../utils/flowStatus'
+import { formatDateTime } from '../../utils/format'
 
-// 工作台演示口径与 design/v3 原型一致；统计/待办数据待后端阶段接口接入后替换。
-interface DashStat {
+interface StatCard {
+  key: keyof DashboardSummary['stats']
   label: string
-  value: string
   sub: string
   icon: IconName
+  path: string
 }
 
-interface DashTodo {
-  title: string
-  tag: string
-  time: string
+const STAT_CARDS: StatCard[] = [
+  { key: 'pending_tasks', label: '待我审批', sub: '需处理任务', icon: 'check_circle', path: '/app/tasks' },
+  { key: 'unread_messages', label: '未读消息', sub: '站内消息', icon: 'notifications', path: '/app/messages' },
+]
+
+function greeting(): string {
+  const hour = new Date().getHours()
+  if (hour < 12) {
+    return '早上好'
+  }
+  if (hour < 18) {
+    return '下午好'
+  }
+  return '晚上好'
 }
-
-interface DashRecent {
-  code: string
-  name: string
-  user: string
-  time: string
-}
-
-const DASH_STATS: DashStat[] = [
-  { label: '进行中项目', value: '31', sub: '较上周 +4', icon: 'folder_open' },
-  { label: '本年新增客户', value: '128', sub: '较上周 +12', icon: 'sell' },
-  { label: '待办审批', value: '9', sub: '其中 3 条已超期', icon: 'check_circle' },
-  { label: '本月合同额(万元)', value: '8,400', sub: '完成率 72%', icon: 'payments' },
-]
-
-const DASH_TODOS: DashTodo[] = [
-  { title: 'XH-2026-095 项目结题审批', tag: '审批', time: '10 分钟前' },
-  { title: '动物采购单 AP-2026-118 待派工', tag: '派工', time: '1 小时前' },
-  { title: '笼位信息变更申请待审核', tag: '审核', time: '3 小时前' },
-  { title: '小鼠订单 MO-2026-076 待确认', tag: '订单', time: '昨天 17:40' },
-]
-
-const DASH_RECENTS: DashRecent[] = [
-  { code: 'N4-009249', name: 'XH-2026-118', user: '张伟', time: '10:24' },
-  { code: 'N4-009248', name: 'XH-2026-117', user: '王芳', time: '09:12' },
-  { code: 'N4-009247', name: 'XH-2026-116', user: '李静', time: '昨天 18:40' },
-]
 
 export default function Dashboard() {
   const navigate = useNavigate()
+  const { message } = App.useApp()
   const user = useAuthStore((s) => s.user)
   const nickname = user?.nickname || user?.username || ''
+  const [summary, setSummary] = useState<DashboardSummary | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setFailed(false)
+    try {
+      const data = await fetchDashboardSummary()
+      setSummary(data)
+    } catch (error) {
+      setFailed(true)
+      message.error(errorMessage(error, '加载工作台数据失败'))
+    } finally {
+      setLoading(false)
+    }
+  }, [message])
+
+  useEffect(() => {
+    void load()
+  }, [load])
 
   return (
     <>
       <div className="page-head">
         <h2 className="page-title">工作台</h2>
-        <span className="v-meta">{nickname}，早上好</span>
+        <span className="v-meta">
+          {nickname}
+          {nickname ? '，' : ''}
+          {greeting()}
+        </span>
         <div className="page-head-btns">
-          <Button icon={<Icon name="add" size={14} />} type="primary" onClick={() => navigate('/entity')}>
-            新建项目
+          <Button icon={<Icon name="refresh" size={14} />} loading={loading} onClick={() => void load()}>
+            刷新
           </Button>
         </div>
       </div>
-      <div className="stat-grid">
-        {DASH_STATS.map((stat) => (
-          <div key={stat.label} className="stat-card">
-            <span className="stat-ico">
-              <Icon name={stat.icon} size={17} />
-            </span>
-            <div>
-              <div className="stat-value">{stat.value}</div>
-              <div className="stat-label">{stat.label}</div>
-              <div className="stat-sub">{stat.sub}</div>
-            </div>
+      {loading && !summary ? (
+        <div style={{ padding: 48, textAlign: 'center' }}>
+          <Spin />
+        </div>
+      ) : failed && !summary ? (
+        <div className="v-panel" style={{ padding: 32, textAlign: 'center' }}>
+          <Empty description="工作台数据加载失败">
+            <Button type="primary" onClick={() => void load()}>
+              重新加载
+            </Button>
+          </Empty>
+        </div>
+      ) : summary ? (
+        <>
+          <div className="stat-grid">
+            {STAT_CARDS.map((card) => (
+              <button
+                key={card.key}
+                type="button"
+                className="stat-card stat-card-btn"
+                onClick={() => navigate(card.path)}
+              >
+                <span className="stat-ico">
+                  <Icon name={card.icon} size={17} />
+                </span>
+                <div>
+                  <div className="stat-value">{summary.stats[card.key] ?? 0}</div>
+                  <div className="stat-label">{card.label}</div>
+                  <div className="stat-sub">{card.sub}</div>
+                </div>
+              </button>
+            ))}
           </div>
-        ))}
-      </div>
-      <div className="dash-cols">
-        <section className="v-panel">
-          <div className="v-panel-head">
-            待办事项
-            <span className="v-link" style={{ marginLeft: 'auto', fontSize: 12 }}>
-              全部
-            </span>
+          <div className="dash-cols">
+            <section className="v-panel">
+              <div className="v-panel-head">
+                待我审批
+                <span
+                  className="v-link"
+                  style={{ marginLeft: 'auto', fontSize: 12 }}
+                  onClick={() => navigate('/app/tasks')}
+                >
+                  全部
+                </span>
+              </div>
+              {summary.todos.length === 0 ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待办审批" />
+              ) : (
+                summary.todos.map((todo) => (
+                  <div key={todo.task_id} className="todo-row">
+                    <Tag className="v-tag v-tag-orange" style={{ marginInlineEnd: 0 }}>
+                      {todo.node_name || '审批'}
+                    </Tag>
+                    <span
+                      className="todo-title v-link"
+                      onClick={() => navigate(`/app/instances/${todo.instance_id}`)}
+                    >
+                      {todo.title || `实例 #${todo.instance_id}`}
+                    </span>
+                    <span className="todo-time">{formatDateTime(todo.create_time)}</span>
+                  </div>
+                ))
+              )}
+            </section>
+            <section className="v-panel">
+              <div className="v-panel-head">
+                我发起的流程
+                <span
+                  className="v-link"
+                  style={{ marginLeft: 'auto', fontSize: 12 }}
+                  onClick={() => navigate('/app/tasks')}
+                >
+                  全部
+                </span>
+              </div>
+              {summary.recents.length === 0 ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无发起记录" />
+              ) : (
+                summary.recents.map((recent) => {
+                  const statusMeta = FLOW_INSTANCE_STATUS_META[recent.status] || FLOW_INSTANCE_STATUS_META[0]
+                  return (
+                    <div key={recent.instance_id} className="todo-row">
+                      <span
+                        className="todo-title v-link"
+                        onClick={() => navigate(`/app/instances/${recent.instance_id}`)}
+                      >
+                        {recent.title || `实例 #${recent.instance_id}`}
+                      </span>
+                      <Tag className={`v-tag ${statusMeta.tagClass}`} style={{ marginInlineEnd: 0 }}>
+                        {statusMeta.text}
+                      </Tag>
+                      <span className="todo-time">{formatDateTime(recent.update_time)}</span>
+                    </div>
+                  )
+                })
+              )}
+            </section>
           </div>
-          {DASH_TODOS.map((todo) => (
-            <div key={todo.title} className="todo-row">
-              <span className="todo-tag">{todo.tag}</span>
-              <span className="todo-title">{todo.title}</span>
-              <span className="todo-time">{todo.time}</span>
-            </div>
-          ))}
-        </section>
-        <section className="v-panel">
-          <div className="v-panel-head">最近使用</div>
-          {DASH_RECENTS.map((recent) => (
-            <div key={recent.code} className="todo-row">
-              <span className="v-link">{recent.code}</span>
-              <span className="todo-title">{recent.name}</span>
-              <span className="todo-time">
-                {recent.user} · {recent.time}
-              </span>
-            </div>
-          ))}
-        </section>
-      </div>
+        </>
+      ) : null}
     </>
   )
 }

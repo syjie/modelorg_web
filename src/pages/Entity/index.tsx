@@ -2,10 +2,21 @@ import { useCallback, useEffect, useState, type Key } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { App, Button, Form, Input, Modal, Popconfirm, Select, Table, Tag } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
 
 import type { EntityListItem } from '../../api/entity'
-import { createEntity, fetchEntities, offlineEntity, publishEntity } from '../../api/entity'
+import {
+  createEntity,
+  downloadImportTemplate,
+  exportEntity,
+  fetchEntities,
+  offlineEntity,
+  publishEntity,
+} from '../../api/entity'
 import Icon from '../../components/icons'
+import { errorMessage } from '../../utils/error'
+import { saveBlob } from '../../utils/download'
+import EntityImportModal from './ImportModal'
 
 const STATUS_META: Record<number, { text: string; className?: string }> = {
   0: { text: '草稿' },
@@ -35,6 +46,9 @@ export default function EntityList() {
   const [modalOpen, setModalOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [publishingId, setPublishingId] = useState<number>()
+  const [exportingId, setExportingId] = useState<number>()
+  const [templatingId, setTemplatingId] = useState<number>()
+  const [importTarget, setImportTarget] = useState<EntityListItem | null>(null)
   const [selectedKeys, setSelectedKeys] = useState<Key[]>([])
   const [form] = Form.useForm()
 
@@ -130,12 +144,38 @@ export default function EntityList() {
     }
   }
 
+  const onExport = async (row: EntityListItem) => {
+    setExportingId(row.id)
+    try {
+      const blob = await exportEntity(row.id, { keyword: keyword || undefined })
+      saveBlob(blob, `${row.name}-${dayjs().format('YYYYMMDD-HHmm')}.xlsx`)
+      message.success('导出成功')
+    } catch (err) {
+      message.error(errorMessage(err, '导出失败'))
+    } finally {
+      setExportingId(undefined)
+    }
+  }
+
+  const onDownloadTemplate = async (row: EntityListItem) => {
+    setTemplatingId(row.id)
+    try {
+      const blob = await downloadImportTemplate(row.id)
+      saveBlob(blob, `${row.name}-导入模板.xlsx`)
+      message.success('模板已下载')
+    } catch (err) {
+      message.error(errorMessage(err, '下载模板失败'))
+    } finally {
+      setTemplatingId(undefined)
+    }
+  }
+
   const columns: ColumnsType<EntityListItem> = [
     {
       title: '实体名称',
       dataIndex: 'name',
       render: (v: string, row) => (
-        <span className="v-link" onClick={() => navigate(`/entity/${row.id}`)}>
+        <span className="v-link" onClick={() => navigate(`/admin/entities/${row.id}`)}>
           {v}
         </span>
       ),
@@ -164,11 +204,11 @@ export default function EntityList() {
     },
     {
       title: '操作',
-      width: 170,
+      width: 300,
       align: 'right',
       render: (_, row) => (
         <span style={{ whiteSpace: 'nowrap' }}>
-          <Button size="small" type="link" onClick={() => navigate(`/entity/${row.id}`)}>
+          <Button size="small" type="link" onClick={() => navigate(`/admin/entities/${row.id}`)}>
             设计
           </Button>
           {row.status === 0 && (
@@ -183,6 +223,25 @@ export default function EntityList() {
               </Button>
             </Popconfirm>
           )}
+          <Button
+            size="small"
+            type="link"
+            loading={exportingId === row.id}
+            onClick={() => void onExport(row)}
+          >
+            导出
+          </Button>
+          <Button size="small" type="link" onClick={() => setImportTarget(row)}>
+            导入
+          </Button>
+          <Button
+            size="small"
+            type="link"
+            loading={templatingId === row.id}
+            onClick={() => void onDownloadTemplate(row)}
+          >
+            下载模板
+          </Button>
         </span>
       ),
     },
@@ -272,6 +331,14 @@ export default function EntityList() {
       <div className="table-foot">
         <span>共 {total} 条实体</span>
       </div>
+
+      {importTarget && (
+        <EntityImportModal
+          entity={importTarget}
+          onClose={() => setImportTarget(null)}
+          onImported={() => void load()}
+        />
+      )}
 
       <Modal
         title="新建实体"

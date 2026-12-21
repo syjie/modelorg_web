@@ -5,10 +5,29 @@ import ReactDOM from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { fetchMe, login } from './api/auth'
+import { fetchDashboardSummary } from './api/dashboard'
+import { fetchUnreadMessageCount } from './api/support'
+import { fetchMenuTree } from './api/system'
 
 vi.mock('./api/auth', () => ({
   login: vi.fn(),
   fetchMe: vi.fn(),
+}))
+
+vi.mock('./api/system', () => ({
+  fetchMenuTree: vi.fn().mockResolvedValue([]),
+}))
+
+vi.mock('./api/support', () => ({
+  fetchUnreadMessageCount: vi.fn().mockResolvedValue({ count: 0 }),
+}))
+
+vi.mock('./api/dashboard', () => ({
+  fetchDashboardSummary: vi.fn().mockResolvedValue({
+    stats: { published_entities: 0, published_flows: 0, pending_tasks: 0, unread_messages: 0 },
+    todos: [],
+    recents: [],
+  }),
 }))
 
 // 回归点：登录跳转修复 = 根组件用 antd <App> 包裹，
@@ -45,6 +64,13 @@ describe('根组件 antd App 上下文', () => {
       nickname: '超级管理员',
       is_super: true,
     })
+    vi.mocked(fetchMenuTree).mockResolvedValue([])
+    vi.mocked(fetchUnreadMessageCount).mockResolvedValue({ count: 0 })
+    vi.mocked(fetchDashboardSummary).mockResolvedValue({
+      stats: { published_entities: 0, published_flows: 0, pending_tasks: 0, unread_messages: 0 },
+      todos: [],
+      recents: [],
+    })
     // main.tsx 内部 createRoot(...).render(...)，测试结束后需要同一句柄卸载，
     // 避免 antd 组件的定时器在 jsdom 环境销毁后触发。
     const realCreateRoot = ReactDOM.createRoot
@@ -63,8 +89,9 @@ describe('根组件 antd App 上下文', () => {
 
     // message.success 能真正执行（缺上下文时这里是 TypeError，导航被阻断）
     expect(await screen.findByText('登录成功', undefined, { timeout: 2000 })).toBeTruthy()
-    await waitFor(() => expect(window.location.pathname).toBe('/'), { timeout: 2000 })
-    expect(await screen.findByText(/超级管理员，早上好/)).toBeTruthy()
+    await waitFor(() => expect(window.location.pathname).toBe('/app'), { timeout: 2000 })
+    expect(await screen.findByRole('heading', { name: '工作台' })).toBeTruthy()
+    expect(screen.getByText('超级管理员')).toBeTruthy()
     rootInstance?.unmount()
-  })
+  }, 15_000)
 })

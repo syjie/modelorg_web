@@ -2,14 +2,11 @@ import { useEffect, useState } from 'react'
 
 import type { EntityFieldDTO } from '../../api/entity'
 import { fetchDepts, fetchUsers } from '../../api/system'
-import { fieldOptions } from './types'
+import { fieldOptions, type FieldOption, runtimeFieldType } from './types'
 
-export interface OptionItem {
-  label: string
-  value: string
-}
+export type OptionItem = FieldOption
 
-// useFieldOptions 按字段类型加载选项：select/radio/checkbox 读 options_json；
+// useFieldOptions 按字段类型加载选项：选择类控件读 options_json；
 // member 读用户、department 读部门；其余空数组。
 export function useFieldOptions(field: EntityFieldDTO | undefined) {
   const [options, setOptions] = useState<OptionItem[]>([])
@@ -18,7 +15,16 @@ export function useFieldOptions(field: EntityFieldDTO | undefined) {
       setOptions([])
       return
     }
-    if (field.type === 'select' || field.type === 'radio' || field.type === 'checkbox') {
+    const type = runtimeFieldType(field)
+    if (
+      type === 'select' ||
+      type === 'radio' ||
+      type === 'checkbox' ||
+      type === 'imageRadio' ||
+      type === 'imageCheckbox' ||
+      type === 'cascader' ||
+      type === 'dataSource'
+    ) {
       setOptions(fieldOptions(field))
       return
     }

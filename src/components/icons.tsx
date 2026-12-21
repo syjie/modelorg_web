@@ -62,9 +62,44 @@ const ICON_PATHS = {
   "chat": "<path d=\"M240-399h313v-60H240v60Zm0-130h480v-60H240v60Zm0-130h480v-60H240v60ZM80-80v-740q0-24 18-42t42-18h680q24 0 42 18t18 42v520q0 24-18 42t-42 18H240L80-80Zm134-220h606v-520H140v600l74-80Zm-74 0v-520 520Z\"/>",
   "drag_indicator": "<path d=\"M349.91-160q-28.91 0-49.41-20.59-20.5-20.59-20.5-49.5t20.59-49.41q20.59-20.5 49.5-20.5t49.41 20.59q20.5 20.59 20.5 49.5t-20.59 49.41q-20.59 20.5-49.5 20.5Zm260 0q-28.91 0-49.41-20.59-20.5-20.59-20.5-49.5t20.59-49.41q20.59-20.5 49.5-20.5t49.41 20.59q20.5 20.59 20.5 49.5t-20.59 49.41q-20.59 20.5-49.5 20.5Zm-260-250q-28.91 0-49.41-20.59-20.5-20.59-20.5-49.5t20.59-49.41q20.59-20.5 49.5-20.5t49.41 20.59q20.5 20.59 20.5 49.5t-20.59 49.41q-20.59 20.5-49.5 20.5Zm260 0q-28.91 0-49.41-20.59-20.5-20.59-20.5-49.5t20.59-49.41q20.59-20.5 49.5-20.5t49.41 20.59q20.5 20.59 20.5 49.5t-20.59 49.41q-20.59 20.5-49.5 20.5Zm-260-250q-28.91 0-49.41-20.59-20.5-20.59-20.5-49.5t20.59-49.41q20.59-20.5 49.5-20.5t49.41 20.59q20.5 20.59 20.5 49.5t-20.59 49.41q-20.59 20.5-49.5 20.5Zm260 0q-28.91 0-49.41-20.59-20.5-20.59-20.5-49.5t20.59-49.41q20.59-20.5 49.5-20.5t49.41 20.59q20.5 20.59 20.5 49.5t-20.59 49.41q-20.59 20.5-49.5 20.5Z\"/>",
   "insert_chart": "<path d=\"M284-277h60v-275h-60v275Zm166 0h60v-406h-60v406Zm166 0h60v-148h-60v148ZM180-120q-24 0-42-18t-18-42v-600q0-24 18-42t42-18h600q24 0 42 18t18 42v600q0 24-18 42t-42 18H180Zm0-60h600v-600H180v600Zm0-600v600-600Z\"/>",
+  "download": "<path d=\"M480-320 280-520l42-42 128 128v-286h60v286l128-128 42 42-200 200ZM240-160q-33 0-56.5-23.5T160-240v-140h60v140h520v-140h60v140q0 33-23.5 56.5T720-160H240Z\"/>",
+  "upload": "<path d=\"M440-200v-286L312-358l-42-42 210-210 210 210-42 42-128-128v286h-60ZM240-160q-33 0-56.5-23.5T160-240v-140h60v140h520v-140h60v140q0 33-23.5 56.5T720-160H240Z\"/>",
+  "send": "<path d=\"M120-160v-640l760 320-760 320Zm60-93 574-227-574-227v172l400 55-400 55v172Zm0 0v-454 454Z\"/>",
+  "pause": "<path d=\"M640-200v-560h160v560H640Zm-480 0v-560h160v560H160Z\"/>",
+  "play_arrow": "<path d=\"M320-200v-560l440 280-440 280Z\"/>",
+  "undo": "<path d=\"M280-200v-60h360q63 0 106.5-43T790-409q0-63-43.5-106.5T640-559H280l123 123-43 43-196-196 196-196 43 43-123 123h360q88 0 149 61t61 149q0 88-61 149t-149 61H280Z\"/>",
+  "forward": "<path d=\"M400-240 160-480l240-240 42 43-167 167h525v60H275l167 167-42 43Z\"/>",
 }
 
 export type IconName = keyof typeof ICON_PATHS
+
+// isIconName 判断任意字符串是否为内置图标名，用于后端返回的动态图标安全降级。
+export function isIconName(name: string): name is IconName {
+  return Object.prototype.hasOwnProperty.call(ICON_PATHS, name)
+}
+
+const ICON_ALIASES: Record<string, IconName> = {
+  flow: 'account_tree',
+  check: 'task_alt',
+  message: 'notifications',
+  database: 'folder_open',
+  setting: 'settings',
+  user: 'person',
+  team: 'groups',
+  role: 'lock',
+  menu: 'menu_open',
+}
+
+// resolveIconName 将后端菜单图标名映射为内置图标，未知名称回退到默认图标。
+export function resolveIconName(name: string | undefined, fallback: IconName = 'folder'): IconName {
+  if (!name) {
+    return fallback
+  }
+  if (isIconName(name)) {
+    return name
+  }
+  return ICON_ALIASES[name] ?? fallback
+}
 
 export interface IconProps {
   name: IconName
