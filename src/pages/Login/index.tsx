@@ -4,7 +4,6 @@ import { App, Button, Form, Input } from 'antd'
 
 import { fetchMe, login } from '../../api/auth'
 import { useAuthStore } from '../../store/auth'
-import Icon from '../../components/icons'
 
 interface LoginForm {
   username: string
@@ -38,9 +37,6 @@ export default function Login() {
     <div className="login-page">
       <div className="login-card">
         <div className="login-brand">
-          <span className="brand-mark">
-            <Icon name="biotech" size={17} />
-          </span>
           <span>南模生物</span>
         </div>
         <h1 className="login-title">欢迎登录</h1>

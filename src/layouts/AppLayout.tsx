@@ -226,9 +226,6 @@ export default function AppLayout() {
               <Icon name="menu_open" size={18} />
             </button>
           )}
-          <span className="brand-mark">
-            <Icon name="biotech" size={22} />
-          </span>
           <span className="brand-name">南模生物</span>
         </div>
         <div className="topbar-right">
