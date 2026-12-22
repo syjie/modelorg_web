@@ -432,6 +432,11 @@ body {
 
 .rail-label {
   font-size: 10.5px;
+  max-width: 100%;
+  padding: 0 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rail-setting {
@@ -455,6 +460,10 @@ body {
 .sb-title {
   font-size: 15px;
   font-weight: 700;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sb-search {

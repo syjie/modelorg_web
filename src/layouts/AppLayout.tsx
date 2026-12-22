@@ -6,17 +6,26 @@ import { fetchMe } from '../api/auth'
 import { fetchUnreadMessageCount } from '../api/support'
 import { fetchMenuTree, type MenuDTO } from '../api/system'
 import { useAuthStore } from '../store/auth'
-import Icon, { resolveIconName, type IconName } from '../components/icons'
+import Icon, { resolveIconName } from '../components/icons'
 import { MESSAGE_CHANGED_EVENT } from '../utils/messageEvents'
-
-const RAIL_ITEMS: Array<{ key: string; label: string; icon: IconName; href: string }> = [
-  { key: 'workbench', label: '工作台', icon: 'home', href: '/app' },
-]
 
 interface FlatMenu {
   title: string
   path: string
   group: string
+}
+
+const WORKBENCH_MENU: MenuDTO = {
+  id: 0,
+  parent_id: 0,
+  title: '工作台',
+  path: '/app',
+  icon: 'home',
+  sort: -1,
+  status: 1,
+  target_type: 'page',
+  target_key: 'workbench',
+  target_id: 0,
 }
 
 function flattenMenus(nodes: MenuDTO[], group = ''): FlatMenu[] {
@@ -62,6 +71,39 @@ function isActivePath(pathname: string, path?: string): boolean {
     return true
   }
   return pathname === path || pathname.startsWith(`${path}/`)
+}
+
+// menuContainsPath 判断菜单节点（含后代）是否命中当前路径。
+function menuContainsPath(node: MenuDTO, pathname: string): boolean {
+  if (node.path && isActivePath(pathname, node.path)) {
+    return true
+  }
+  return (node.children || []).some((child) => menuContainsPath(child, pathname))
+}
+
+// firstMenuPath 返回菜单子树中第一个可跳转的叶子路径。
+function firstMenuPath(nodes: MenuDTO[]): string {
+  for (const node of nodes) {
+    if (node.children?.length) {
+      const childPath = firstMenuPath(node.children)
+      if (childPath) {
+        return childPath
+      }
+    }
+    if (node.path) {
+      return node.path
+    }
+  }
+  return ''
+}
+
+// ensureWorkbenchModule 保证工作台始终作为左侧轨道的一级入口存在。
+function ensureWorkbenchModule(nodes: MenuDTO[]): MenuDTO[] {
+  const available = nodes.filter((node) => firstMenuPath([node]) !== '')
+  if (available.some((node) => menuContainsPath(node, '/app'))) {
+    return available
+  }
+  return [WORKBENCH_MENU, ...available]
 }
 
 export default function AppLayout() {
@@ -132,7 +174,17 @@ export default function AppLayout() {
   }, [location.pathname])
 
   const unreadBadge = unreadCount > 99 ? '99+' : unreadCount > 0 ? String(unreadCount) : ''
-  const filteredMenus = useMemo(() => filterMenus(menus, menuKeyword), [menus, menuKeyword])
+  const modules = useMemo(() => ensureWorkbenchModule(menus), [menus])
+  const activeModule = useMemo(
+    () => modules.find((item) => menuContainsPath(item, location.pathname)) ?? null,
+    [modules, location.pathname],
+  )
+  const hasSubMenu = Boolean(activeModule?.children?.length)
+  const filteredSubMenus = useMemo(
+    () => (activeModule?.children ? filterMenus(activeModule.children, menuKeyword) : []),
+    [activeModule, menuKeyword],
+  )
+  const showSidebar = hasSubMenu || menuFailed
   const railSettingTarget =
     user?.is_super === true && user.must_change_password !== true ? '/admin' : '/app/settings'
   const railSettingLabel = railSettingTarget === '/admin' ? '管理端' : '个人设置'
@@ -161,6 +213,16 @@ export default function AppLayout() {
       label: item.group ? `${item.title}（${item.group}）` : item.title,
     }))
   }, [flatMenus, searchText])
+
+  const selectModule = (item: MenuDTO) => {
+    const targetPath = item.children?.length ? firstMenuPath(item.children) : item.path
+    if (!targetPath) {
+      return
+    }
+    setMenuKeyword('')
+    setCollapsed(false)
+    navigate(targetPath)
+  }
 
   const renderMenuNode = (item: MenuDTO, depth = 0) => {
     const hasChildren = Boolean(item.children && item.children.length > 0)
@@ -215,7 +277,7 @@ export default function AppLayout() {
     <div className="v3-app">
       <header className="topbar">
         <div className="topbar-brand">
-          {collapsed && (
+          {showSidebar && collapsed && (
             <button
               type="button"
               className="tb-toggle"
@@ -282,21 +344,28 @@ export default function AppLayout() {
         </div>
       </header>
       <div className="frame">
-        <nav className="rail">
-          {RAIL_ITEMS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className={`rail-item${isActivePath(location.pathname, item.href) ? ' is-active' : ''}`}
-              onClick={() => navigate(item.href)}
-            >
-              <span className="rail-ico">
-                <Icon name={item.icon} size={17} />
-                {item.key === 'im' && unreadBadge ? <i className="rail-badge">{unreadBadge}</i> : null}
-              </span>
-              <span className="rail-label">{item.label}</span>
-            </button>
-          ))}
+        <nav className="rail" aria-label="大模块导航">
+          {modules.map((item) => {
+            const active = activeModule?.id === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`rail-item${active ? ' is-active' : ''}`}
+                title={item.title}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => selectModule(item)}
+              >
+                <span className="rail-ico">
+                  <Icon name={resolveIconName(item.icon, 'folder')} size={17} />
+                  {menuContainsPath(item, '/app/messages') && unreadBadge ? (
+                    <i className="rail-badge">{unreadBadge}</i>
+                  ) : null}
+                </span>
+                <span className="rail-label">{item.title}</span>
+              </button>
+            )
+          })}
           <button
             type="button"
             className={`rail-item rail-setting${isActivePath(location.pathname, railSettingTarget) ? ' is-active' : ''}`}
@@ -310,46 +379,50 @@ export default function AppLayout() {
             <span className="rail-label">设置</span>
           </button>
         </nav>
-        <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`}>
-          <div className="sb-head">
-            <span className="sb-title">功能导航</span>
-          </div>
-          <div className="sb-search">
-            <Icon name="search" size={13} />
-            <input
-              placeholder="筛选菜单"
-              value={menuKeyword}
-              onChange={(event) => setMenuKeyword(event.target.value)}
-            />
-          </div>
-          <div className="sb-menu">
-            {menuLoading ? (
-              <div className="sb-empty">菜单加载中…</div>
-            ) : menuFailed ? (
-              <div className="sb-empty">
-                菜单加载失败
-                <button type="button" className="v-link" onClick={loadMenus}>
-                  重试
-                </button>
-              </div>
-            ) : filteredMenus.length === 0 ? (
-              <div className="sb-empty">{menuKeyword ? '没有匹配的菜单' : '暂无可用菜单'}</div>
-            ) : (
-              filteredMenus.map((item) => renderMenuNode(item))
-            )}
-          </div>
-          <div className="sb-foot">
-            <button
-              type="button"
-              className="sb-collapse"
-              title="收起侧栏"
-              aria-label="收起侧栏"
-              onClick={() => setCollapsed(true)}
-            >
-              <Icon name="chevron_left" size={15} />
-            </button>
-          </div>
-        </aside>
+        {showSidebar && (
+          <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`} aria-label="子模块导航">
+            <div className="sb-head">
+              <span className="sb-title" title={activeModule?.title}>
+                {menuFailed && !hasSubMenu ? '功能导航' : activeModule?.title || '功能导航'}
+              </span>
+            </div>
+            <div className="sb-search">
+              <Icon name="search" size={13} />
+              <input
+                placeholder="筛选子菜单"
+                value={menuKeyword}
+                onChange={(event) => setMenuKeyword(event.target.value)}
+              />
+            </div>
+            <div className="sb-menu">
+              {menuLoading ? (
+                <div className="sb-empty">菜单加载中…</div>
+              ) : menuFailed ? (
+                <div className="sb-empty">
+                  菜单加载失败
+                  <button type="button" className="v-link" onClick={loadMenus}>
+                    重试
+                  </button>
+                </div>
+              ) : filteredSubMenus.length === 0 ? (
+                <div className="sb-empty">{menuKeyword ? '没有匹配的子菜单' : '暂无子菜单'}</div>
+              ) : (
+                filteredSubMenus.map((item) => renderMenuNode(item))
+              )}
+            </div>
+            <div className="sb-foot">
+              <button
+                type="button"
+                className="sb-collapse"
+                title="收起侧栏"
+                aria-label="收起侧栏"
+                onClick={() => setCollapsed(true)}
+              >
+                <Icon name="chevron_left" size={15} />
+              </button>
+            </div>
+          </aside>
+        )}
         <main className="content">
           <Outlet />
         </main>

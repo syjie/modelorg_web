@@ -41,8 +41,10 @@ function renderLayout(initialEntry = '/app') {
         <MemoryRouter initialEntries={[initialEntry]}>
           <Routes>
             <Route element={<AppLayout />}>
-            <Route path="/app" element={<div>首页内容</div>} />
-            <Route path="/app/settings" element={<div>设置页内容</div>} />
+              <Route path="/app" element={<div>首页内容</div>} />
+              <Route path="/app/settings" element={<div>设置页内容</div>} />
+              <Route path="/app/entities/:id" element={<div>实体列表页</div>} />
+              <Route path="/app/flows/:id/start" element={<div>流程发起页</div>} />
             </Route>
             <Route path="/admin" element={<div>管理端首页</div>} />
           </Routes>
@@ -180,5 +182,133 @@ describe('AppLayout 应用端动态菜单', () => {
 
     expect(await screen.findByText('设置页内容')).toBeTruthy()
     expect(screen.queryByText('首页内容')).toBeNull()
+  })
+
+  it('一级菜单作为左侧大模块，中间栏只展示当前大模块的子模块', async () => {
+    vi.mocked(fetchMe).mockResolvedValue({
+      uid: 1,
+      username: 'admin',
+      nickname: '超级管理员',
+      is_super: true,
+    })
+    vi.mocked(fetchMenuTree).mockResolvedValue([
+      {
+        id: 10,
+        parent_id: 0,
+        title: '业务数据',
+        path: '',
+        icon: 'folder_open',
+        sort: 10,
+        status: 1,
+        target_type: 'group',
+        target_key: '',
+        target_id: 0,
+        children: [
+          {
+            id: 11,
+            parent_id: 10,
+            title: '供应商档案',
+            path: '/app/entities/1',
+            icon: 'folder_open',
+            sort: 10,
+            status: 1,
+            target_type: 'entity',
+            target_key: '',
+            target_id: 1,
+          },
+          {
+            id: 12,
+            parent_id: 10,
+            title: '试剂库存',
+            path: '/app/entities/2',
+            icon: 'folder_open',
+            sort: 20,
+            status: 1,
+            target_type: 'entity',
+            target_key: '',
+            target_id: 2,
+          },
+        ],
+      },
+      {
+        id: 20,
+        parent_id: 0,
+        title: '业务流程',
+        path: '',
+        icon: 'account_tree',
+        sort: 20,
+        status: 1,
+        target_type: 'group',
+        target_key: '',
+        target_id: 0,
+        children: [
+          {
+            id: 21,
+            parent_id: 20,
+            title: '采购申请',
+            path: '/app/flows/8/start',
+            icon: 'account_tree',
+            sort: 10,
+            status: 1,
+            target_type: 'flow',
+            target_key: '',
+            target_id: 8,
+          },
+        ],
+      },
+    ])
+    renderLayout()
+
+    expect(await screen.findByRole('button', { name: '业务数据' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '业务流程' })).toBeTruthy()
+    expect(screen.queryByText('供应商档案')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '业务数据' }))
+    expect(await screen.findByText('实体列表页')).toBeTruthy()
+    expect(screen.getByText('供应商档案')).toBeTruthy()
+    expect(screen.getByText('试剂库存')).toBeTruthy()
+    expect(screen.queryByText('采购申请')).toBeNull()
+  })
+
+  it('直接进入子菜单地址时自动选中所属大模块并展示其子模块', async () => {
+    vi.mocked(fetchMe).mockResolvedValue({
+      uid: 1,
+      username: 'admin',
+      nickname: '超级管理员',
+      is_super: true,
+    })
+    vi.mocked(fetchMenuTree).mockResolvedValue([
+      {
+        id: 10,
+        parent_id: 0,
+        title: '业务数据',
+        path: '',
+        icon: 'folder_open',
+        sort: 10,
+        status: 1,
+        target_type: 'group',
+        target_key: '',
+        target_id: 0,
+        children: [
+          {
+            id: 11,
+            parent_id: 10,
+            title: '供应商档案',
+            path: '/app/entities/1',
+            icon: 'folder_open',
+            sort: 10,
+            status: 1,
+            target_type: 'entity',
+            target_key: '',
+            target_id: 1,
+          },
+        ],
+      },
+    ])
+    renderLayout('/app/entities/1')
+
+    expect(await screen.findByText('供应商档案')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '业务数据' }).className).toContain('is-active')
+    expect(screen.getByText('实体列表页')).toBeTruthy()
   })
 })
