@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 
 import type { Me } from '../api/auth'
+import { clearDesignBackups } from '../utils/process/designBackup'
 
 interface AuthState {
   token: string
@@ -19,6 +20,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
   setUser: (user) => set({ user }),
   logout: () => {
+    clearDesignBackups(true)
     localStorage.removeItem('token')
     set({ token: '', user: null })
   },

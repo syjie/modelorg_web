@@ -39,6 +39,10 @@ export default function NodeList({
   const addItems: Array<{ key: FlowNodeType; label: string; disabled?: boolean }> = [
     { key: 'approval', label: '审批节点' },
     { key: 'cc', label: '抄送节点' },
+    { key: 'update_data', label: '数据更新节点' },
+    { key: 'delay', label: '延时节点' },
+    { key: 'subflow', label: '子流程节点' },
+    { key: 'external_request', label: '外部请求节点' },
     { key: 'condition', label: '条件分支' },
     { key: 'start', label: '开始节点', disabled: hasStart },
     { key: 'end', label: '结束节点', disabled: hasEnd },

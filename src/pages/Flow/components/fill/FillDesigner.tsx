@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert, Checkbox, DatePicker, Input, InputNumber, Radio, Select, Switch } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 
@@ -34,6 +34,7 @@ interface FillDesignerProps {
   users: UserOption[]
   depts: DeptOption[]
   disabled?: boolean
+  focusPath?: string
 }
 
 const MENU_ITEMS: Array<{ key: FillMenuKey; label: string; hint: string; icon: IconName }> = [
@@ -123,8 +124,43 @@ export default function FillDesigner({
   users,
   depts,
   disabled = false,
+  focusPath,
 }: FillDesignerProps) {
   const [activeMenu, setActiveMenu] = useState<FillMenuKey>('personnel')
+  const focusMenu = (path?: string): FillMenuKey => {
+    if (path?.includes('fillSettings')) return 'fillSettings'
+    if (path?.includes('submitSettings')) return 'submitSettings'
+    if (path?.includes('printSettings')) return 'printSettings'
+    if (path?.includes('remindSettings')) return 'remindSettings'
+    if (path?.includes('advancedSettings')) return 'advancedSettings'
+    return 'personnel'
+  }
+
+  useEffect(() => {
+    if (!focusPath) return
+    const menu = focusMenu(focusPath)
+    setActiveMenu(menu)
+    const frame = window.requestAnimationFrame(() => {
+      const target =
+        [...document.querySelectorAll<HTMLElement>('[data-fill-field]')].find(
+          (element) => element.dataset.fillField === focusPath,
+        ) ||
+        [...document.querySelectorAll<HTMLElement>('[data-fill-section]')].find(
+          (element) => element.dataset.fillSection === menu,
+        )
+      if (!target) return
+      target.classList.add('is-focus-target')
+      target.tabIndex = -1
+      target.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      const focusable = target.querySelector<HTMLElement>(
+        'input:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )
+      if (focusable) focusable.focus()
+      else target.focus()
+      window.setTimeout(() => target.classList.remove('is-focus-target'), 1600)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [focusPath])
 
   const update = (next: FillConfig) => {
     if (!disabled) {
@@ -170,6 +206,7 @@ export default function FillDesigner({
             <button
               key={item.key}
               type="button"
+              data-fill-section={item.key}
               className={`fill-menu-item${activeMenu === item.key ? ' is-active' : ''}`}
               onClick={() => setActiveMenu(item.key)}
             >
@@ -287,7 +324,10 @@ function PersonnelPanel({
           <Radio value="specific">特定对象</Radio>
         </Radio.Group>
         {value.scope === 'specific' && (
-          <div className="fill-sub-field">
+          <div
+            className="fill-sub-field"
+            data-fill-field="fill_json.personnel.scopeAssigneeList"
+          >
             <label className="fill-field-label">允许填写的成员 / 部门</label>
             <AssigneeSelect
               ariaLabel="填单范围成员"
@@ -369,7 +409,10 @@ function PersonnelPanel({
           <Radio value="specific">特定成员</Radio>
         </Radio.Group>
         {value.detailView === 'specific' && (
-          <div className="fill-sub-field">
+          <div
+            className="fill-sub-field"
+            data-fill-field="fill_json.personnel.detailViewAssigneeList"
+          >
             <label className="fill-field-label">允许查看明细的成员 / 部门</label>
             <AssigneeSelect
               ariaLabel="明细查看成员"
@@ -399,7 +442,10 @@ function PersonnelPanel({
           启用应用端明细下载
         </Checkbox>
         {value.appDetailDownload && (
-          <div className="fill-sub-field">
+          <div
+            className="fill-sub-field"
+            data-fill-field="fill_json.personnel.appDetailDownloadAssigneeList"
+          >
             <Radio.Group
               disabled={disabled}
               value={value.appDetailDownloadScope}
@@ -504,7 +550,10 @@ function FillSettingsPanel({
           />
         </div>
         <div className="fill-form-grid">
-          <div className="fill-form-row">
+          <div
+            className="fill-form-row"
+            data-fill-field="fill_json.fillSettings.totalCount"
+          >
             <label className="fill-form-label">总次数</label>
             <InputNumber
               aria-label="总次数"
@@ -515,7 +564,10 @@ function FillSettingsPanel({
               onChange={(next) => onChange({ totalCount: Number(next ?? 0) })}
             />
           </div>
-          <div className="fill-form-row">
+          <div
+            className="fill-form-row"
+            data-fill-field="fill_json.fillSettings.perUserLimit"
+          >
             <label className="fill-form-label">每人次数</label>
             <InputNumber
               aria-label="每人次数"
@@ -526,7 +578,10 @@ function FillSettingsPanel({
               onChange={(next) => onChange({ perUserLimit: Number(next ?? 0) })}
             />
           </div>
-          <div className="fill-form-row">
+          <div
+            className="fill-form-row"
+            data-fill-field="fill_json.fillSettings.dailyLimit"
+          >
             <label className="fill-form-label">每日次数</label>
             <InputNumber
               aria-label="每日次数"
@@ -648,7 +703,10 @@ function SubmitSettingsPanel({
           </div>
         )}
         {value.redirectType === 'url' && (
-          <div className="fill-sub-field">
+          <div
+            className="fill-sub-field"
+            data-fill-field="fill_json.submitSettings.redirectUrl"
+          >
             <label className="fill-field-label">网页地址</label>
             <Input
               aria-label="网页地址"

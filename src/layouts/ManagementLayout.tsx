@@ -42,45 +42,46 @@ export default function ManagementLayout() {
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const isFlowDesigner = /^\/admin\/flows\/[^/]+$/.test(location.pathname)
+  const isEntityDesigner = /^\/admin\/entities\/[^/]+$/.test(location.pathname)
+  const isDesigner = isFlowDesigner || isEntityDesigner
 
   return (
-    <div className={`v3-app management-shell${isFlowDesigner ? ' management-shell--designer' : ''}`}>
-      <header className="topbar management-topbar">
-        <div className="topbar-brand">
-          <span className="brand-mark">
-            <Icon name="settings" size={21} />
-          </span>
-          <span className="brand-name">南模生物 · 管理端</span>
-        </div>
-        <div className="topbar-right management-topbar-actions">
-          <button type="button" className="tb-icon-link" onClick={() => navigate('/app')}>
-            <Icon name="arrow_back" size={15} />
-            返回应用端
-          </button>
-          <Dropdown
-            menu={{
-              items: [
-                { key: 'logout', icon: <Icon name="logout" size={14} />, label: '退出登录' },
-              ],
-              onClick: ({ key }) => {
-                if (key === 'logout') {
-                  logout()
-                  message.success('已退出登录')
-                  navigate('/login', { replace: true })
-                }
-              },
-            }}
-          >
-            <span className="tb-user">
-              <Icon name="account_circle" size={22} className="tb-user-ico" />
-              <span>{user?.nickname || user?.username || '超级管理员'}</span>
-              <Icon name="keyboard_arrow_down" size={14} />
-            </span>
-          </Dropdown>
-        </div>
-      </header>
+    <div className={`v3-app management-shell${isDesigner ? ' management-shell--designer' : ''}`}>
+      {!isEntityDesigner && (
+        <header className="topbar management-topbar">
+          <div className="topbar-brand">
+            <span className="brand-name">南模生物 · 管理端</span>
+          </div>
+          <div className="topbar-right management-topbar-actions">
+            <button type="button" className="tb-icon-link" onClick={() => navigate('/app')}>
+              <Icon name="arrow_back" size={15} />
+              返回应用端
+            </button>
+            <Dropdown
+              menu={{
+                items: [
+                  { key: 'logout', icon: <Icon name="logout" size={14} />, label: '退出登录' },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'logout') {
+                    logout()
+                    message.success('已退出登录')
+                    navigate('/login', { replace: true })
+                  }
+                },
+              }}
+            >
+              <span className="tb-user">
+                <Icon name="account_circle" size={22} className="tb-user-ico" />
+                <span>{user?.nickname || user?.username || '超级管理员'}</span>
+                <Icon name="keyboard_arrow_down" size={14} />
+              </span>
+            </Dropdown>
+          </div>
+        </header>
+      )}
       <div className="management-body">
-        {!isFlowDesigner && (
+        {!isDesigner && (
           <nav className="management-nav" aria-label="管理端导航">
             {MANAGEMENT_GROUPS.map((group) => (
               <section key={group.title} className="management-nav-group">

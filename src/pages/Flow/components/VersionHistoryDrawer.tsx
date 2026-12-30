@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -8,21 +8,28 @@ import {
   Empty,
   Modal,
   Popconfirm,
+  Select,
+  Space,
   Spin,
   Tag,
 } from 'antd'
 
 import type {
+  FlowDraft,
+  FlowDesignChange,
+  FlowDesignRef,
   FlowDesignVersionDTO,
   FlowDesignVersionDetailDTO,
   FlowDesignVersionSource,
 } from '../../../api/workflow'
 import {
+  compareFlowDesigns,
   fetchFlowDefinitionVersion,
   fetchFlowDefinitionVersions,
 } from '../../../api/workflow'
 import Icon from '../../../components/icons'
 import { formatDateTime } from '../../../utils/format'
+import { FlowDesignChanges } from './FlowDesignChanges'
 
 const SOURCE_LABELS: Record<FlowDesignVersionSource, string> = {
   create: '新建',
@@ -34,6 +41,8 @@ const SOURCE_LABELS: Record<FlowDesignVersionSource, string> = {
 const PAGE_SIZE = 20
 
 interface VersionHistoryDrawerProps {
+  hasLive: boolean
+  draft?: FlowDraft | null
   open: boolean
   flowId: number
   readOnly: boolean
@@ -43,6 +52,8 @@ interface VersionHistoryDrawerProps {
 
 /** 流程设计版本历史抽屉：查看完整快照并恢复到历史版本。 */
 export default function VersionHistoryDrawer({
+  hasLive,
+  draft,
   open,
   flowId,
   readOnly,
@@ -60,6 +71,40 @@ export default function VersionHistoryDrawer({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [preview, setPreview] = useState<FlowDesignVersionDetailDTO | null>(null)
   const [rollingId, setRollingId] = useState<number | null>(null)
+  const [compareFrom, setCompareFrom] = useState<number>()
+  const [comparison, setComparison] = useState<{ title: string; changes: FlowDesignChange[]; restore?: FlowDesignVersionDTO }>()
+  const [compareError, setCompareError] = useState('')
+  const compareRequest = useRef(0)
+  const liveAvailable = hasLive
+  useEffect(() => {
+    setComparison(undefined)
+    setCompareError('')
+    return () => { compareRequest.current++ }
+  }, [flowId, open, draft?.revision, draft?.base_version_id, compareFrom, liveAvailable])
+
+  const compare = async (version?: FlowDesignVersionDTO, restore = false) => {
+    const draftRef: FlowDesignRef | undefined = draft ? {
+      source: 'draft', revision: draft.revision, base_version_id: draft.base_version_id,
+    } : undefined
+    const left: FlowDesignRef = !version ? { source: 'live' }
+      : compareFrom && !restore ? { source: 'history', version_id: compareFrom }
+        : draftRef ?? { source: 'live' }
+    const right: FlowDesignRef | undefined = version ? { source: 'history', version_id: version.id } : draftRef
+    if (!right) return
+    const request = ++compareRequest.current
+    setCompareError('')
+    try {
+      const changes = await compareFlowDesigns(flowId, left, right)
+      if (compareRequest.current !== request) return
+      const label = (ref: FlowDesignRef) => ref.source === 'live' ? '线上'
+        : ref.source === 'draft' ? `草稿 r${ref.revision}`
+          : `v${versions.find(item => item.id === ref.version_id)?.version_no}`
+      setComparison({ title: `${label(left)} → ${label(right)}`, changes, restore: restore ? version : undefined })
+    } catch (error) {
+      if (compareRequest.current !== request) return
+      setCompareError(error instanceof Error ? error.message : '版本比较失败')
+    }
+  }
 
   const loadVersions = useCallback(async (targetPage = 1, append = false) => {
     if (!Number.isInteger(flowId) || flowId <= 0) return
@@ -102,6 +147,9 @@ export default function VersionHistoryDrawer({
   useEffect(() => {
     if (!open) return
     setPreview(null)
+    setCompareFrom(undefined)
+    setCompareError('')
+    setComparison(undefined)
     setPreviewOpen(false)
     setLoadMoreError('')
     void loadVersions(1, false)
@@ -157,14 +205,19 @@ export default function VersionHistoryDrawer({
         title="版本历史"
         onClose={onClose}
         extra={
-          <Button
-            size="small"
-            icon={<Icon name="refresh" size={14} />}
-            loading={loading}
-            onClick={() => void loadVersions(1, false)}
-          >
-            刷新
-          </Button>
+          <Space wrap>
+            {draft && liveAvailable && (
+              <Button size="small" onClick={() => void compare()}>比较线上与草稿</Button>
+            )}
+            <Button
+              size="small"
+              icon={<Icon name="refresh" size={14} />}
+              loading={loading}
+              onClick={() => void loadVersions(1, false)}
+            >
+              刷新
+            </Button>
+          </Space>
         }
       >
         {readOnly && (
@@ -172,9 +225,16 @@ export default function VersionHistoryDrawer({
             type="info"
             showIcon
             style={{ marginBottom: 14 }}
-            message="流程已发布，当前只能查看历史版本；下架后可恢复。"
+            message="流程已发布，请先编辑新草稿，再从历史版本恢复。"
           />
         )}
+        <Select
+          allowClear aria-label="比较基准" style={{ width: '100%', marginBottom: 12 }}
+          placeholder={draft ? '默认与当前草稿比较' : liveAvailable ? '默认与线上版本比较' : '选择历史版本作为比较基准'}
+          options={versions.map((item) => ({ value: item.id, label: `v${item.version_no} · ${item.name}` }))}
+          value={compareFrom} onChange={setCompareFrom}
+        />
+        {compareError && <Alert type="error" message={compareError} />}
         {loadMoreError && (
           <Alert
             type="warning"
@@ -212,10 +272,16 @@ export default function VersionHistoryDrawer({
                     </span>
                   </div>
                   <div className="flow-version-actions">
+                    <Button size="small" disabled={(!compareFrom && !draft && !liveAvailable) || compareFrom === version.id}
+                      onClick={() => void compare(version)}>比较</Button>
                     <Button size="small" onClick={() => void openPreview(version)}>
                       查看
                     </Button>
-                    <Popconfirm
+                    {draft ? (
+                      <Button size="small" disabled={readOnly || rollingId !== null} onClick={() => void compare(version, true)}>
+                        恢复为草稿
+                      </Button>
+                    ) : <Popconfirm
                       title={`恢复到版本 v${version.version_no}？`}
                       description="当前未发布的流程设计将被该版本覆盖，并生成一条新的恢复记录。"
                       okText="恢复"
@@ -232,7 +298,7 @@ export default function VersionHistoryDrawer({
                       >
                         恢复此版本
                       </Button>
-                    </Popconfirm>
+                    </Popconfirm>}
                   </div>
                 </div>
                 {version.description && (
@@ -257,6 +323,18 @@ export default function VersionHistoryDrawer({
           </div>
         )}
       </Drawer>
+      <Modal
+        open={Boolean(comparison)} width={900} title={`设计差异 · ${comparison?.title}`}
+        onCancel={() => setComparison(undefined)}
+        okText={comparison?.restore ? '保留当前副本并恢复为草稿' : '关闭'}
+        cancelText="取消" confirmLoading={rollingId !== null}
+        onOk={async () => {
+          if (comparison?.restore) await rollback(comparison.restore)
+          setComparison(undefined)
+        }}
+      >
+        {comparison && <FlowDesignChanges changes={comparison.changes} />}
+      </Modal>
 
       <Modal
         open={previewOpen}

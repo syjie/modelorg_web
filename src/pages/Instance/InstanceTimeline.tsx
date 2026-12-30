@@ -5,6 +5,7 @@ import type {
   FlowCommentDTO,
   FlowInstanceDTO,
   FlowLogDTO,
+  FlowNodeExecutionDTO,
   FlowNodeDTO,
   FlowNodeType,
   FlowTaskDTO,
@@ -20,8 +21,15 @@ import { formatDateTime } from '../../utils/format'
 const NODE_ICON: Record<FlowNodeType, IconName> = {
   start: 'play_arrow',
   approval: 'task_alt',
+  handle: 'assignment',
   cc: 'mail',
   condition: 'account_tree',
+  update_data: 'edit',
+  parallel_fork: 'account_tree',
+  parallel_join: 'link',
+  delay: 'history',
+  subflow: 'account_tree',
+  external_request: 'link',
   end: 'check_circle',
 }
 
@@ -38,6 +46,9 @@ const LOG_ACTION_TEXT: Record<string, string> = {
   transfer: '转办',
   resubmit: '重提',
   cc: '抄送',
+  parallel_fork: '进入并行分叉',
+  parallel_join: '完成并行汇合',
+  parallel_cancel: '并行分支随驳回撤销',
 }
 
 type NodeState = 'done' | 'current' | 'error' | 'pending'
@@ -47,8 +58,17 @@ function resolveNodeState(
   instance: FlowInstanceDTO,
   nodeTasks: FlowTaskDTO[],
   ccs: FlowCcDTO[],
+  executions: FlowNodeExecutionDTO[],
+  activeNodeKeys: string[],
 ): NodeState {
-  if (instance.status === 1 && instance.current_node_key === node.node_key) {
+  const currentKeys =
+    activeNodeKeys.length > 0
+      ? activeNodeKeys
+      : [instance.current_node_key].filter(Boolean)
+  if (
+    instance.status === 1 &&
+    currentKeys.includes(node.node_key)
+  ) {
     return 'current'
   }
   if (nodeTasks.some((task) => task.status === 3)) {
@@ -65,6 +85,19 @@ function resolveNodeState(
   }
   if (node.type === 'cc' && ccs.some((cc) => cc.node_key === node.node_key)) {
     return 'done'
+  }
+  const nodeExecutions = executions.filter(
+    (execution) => execution.node_key === node.node_key,
+  )
+  if (nodeExecutions.some((execution) => execution.status === 'completed')) {
+    return 'done'
+  }
+  if (
+    nodeExecutions.some((execution) =>
+      ['running', 'pending', 'waiting', 'failed', 'uncertain'].includes(execution.status),
+    )
+  ) {
+    return 'current'
   }
   if (nodeTasks.length > 0 && nodeTasks.every((task) => task.status === 2 || task.status === 4)) {
     return 'done'
@@ -90,11 +123,15 @@ export function InstanceProgress({
   nodes,
   tasks,
   ccs,
+  executions = [],
+  activeNodeKeys = [],
 }: {
   instance: FlowInstanceDTO
   nodes: FlowNodeDTO[]
   tasks: FlowTaskDTO[]
   ccs?: FlowCcDTO[]
+  executions?: FlowNodeExecutionDTO[]
+  activeNodeKeys?: string[]
 }) {
   const ccList = ccs || []
   const sortedNodes = [...nodes].sort((left, right) => left.sort - right.sort)
@@ -106,7 +143,14 @@ export function InstanceProgress({
     <div className="flow-progress">
       {sortedNodes.map((node, index) => {
         const nodeTasks = tasks.filter((task) => task.node_key === node.node_key)
-        const state = resolveNodeState(node, instance, nodeTasks, ccList)
+        const state = resolveNodeState(
+          node,
+          instance,
+          nodeTasks,
+          ccList,
+          executions,
+          activeNodeKeys,
+        )
         const typeMeta = FLOW_NODE_TYPE_META[node.type]
         return (
           <div key={node.node_key} className={`flow-progress-item is-${state}`}>
@@ -140,7 +184,10 @@ export function InstanceProgress({
                 </div>
               )}
               {nodeTasks.map((task) => {
-                const taskMeta = FLOW_TASK_STATUS_META[task.status] || FLOW_TASK_STATUS_META[0]
+                const taskMeta =
+                  node.type === 'handle' && task.status === 2
+                    ? { text: '已完成', tagClass: 'v-tag-green' }
+                    : FLOW_TASK_STATUS_META[task.status] || FLOW_TASK_STATUS_META[0]
                 return (
                   <div key={task.id} className="flow-task-row">
                     <div className="flow-task-main">
@@ -190,16 +237,33 @@ function timeValue(value: string): number {
 export function ActivityTimeline({
   comments,
   logs,
+  nodes = [],
 }: {
   comments: FlowCommentDTO[]
   logs: FlowLogDTO[]
+  nodes?: FlowNodeDTO[]
 }) {
+  const nodeTypeByKey = new Map(nodes.map((node) => [node.node_key, node.type]))
+  const actionText = (
+    action: string,
+    fallback: Record<string, string>,
+    nodeKey: string,
+  ) => {
+    if (action === 'approve' && nodeTypeByKey.get(nodeKey) === 'handle') {
+      return '办理完成'
+    }
+    return fallback[action] || action
+  }
   const items: ActivityItem[] = [
     ...comments.map((comment) => ({
       key: `comment-${comment.id}`,
       time: comment.create_time,
       user: comment.user_name || `用户 #${comment.uid}`,
-      action: FLOW_COMMENT_ACTION_TEXT[comment.action] || comment.action,
+      action: actionText(
+        comment.action,
+        FLOW_COMMENT_ACTION_TEXT,
+        comment.node_key,
+      ),
       content: comment.content,
       kind: 'comment' as const,
     })),
@@ -207,7 +271,7 @@ export function ActivityTimeline({
       key: `log-${log.id}`,
       time: log.create_time,
       user: log.user_name || `用户 #${log.uid}`,
-      action: LOG_ACTION_TEXT[log.action] || log.action,
+      action: actionText(log.action, LOG_ACTION_TEXT, log.node_key),
       content: log.content,
       kind: 'log' as const,
     })),

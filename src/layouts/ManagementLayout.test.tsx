@@ -15,6 +15,7 @@ function renderLayout(initialPath = '/admin/entities') {
           <Routes>
             <Route element={<ManagementLayout />}>
               <Route path="/admin/entities" element={<div>实体配置内容</div>} />
+              <Route path="/admin/entities/:id" element={<div>实体设计内容</div>} />
               <Route path="/admin/flows/:id" element={<div>流程设计内容</div>} />
               <Route path="/admin/system/menus" element={<div>菜单配置内容</div>} />
             </Route>
@@ -39,9 +40,10 @@ describe('ManagementLayout', () => {
   })
 
   it('提供固定配置导航，不混入应用运行能力', async () => {
-    renderLayout()
+    const { container } = renderLayout()
 
     expect(screen.getByText('南模生物 · 管理端')).toBeTruthy()
+    expect(container.querySelector('.brand-mark')).toBeNull()
     expect(screen.getByText('实体配置内容')).toBeTruthy()
     expect(screen.getByText('实体管理')).toBeTruthy()
     expect(screen.getByText('流程管理')).toBeTruthy()
@@ -58,6 +60,15 @@ describe('ManagementLayout', () => {
 
     expect(screen.getByText('流程设计内容')).toBeTruthy()
     expect(screen.getByText('南模生物 · 管理端')).toBeTruthy()
+    expect(screen.queryByLabelText('管理端导航')).toBeNull()
+    expect(screen.queryByText('实体管理')).toBeNull()
+  })
+
+  it('实体设计页进入专注工作区并隐藏最左侧管理导航', () => {
+    renderLayout('/admin/entities/93')
+
+    expect(screen.getByText('实体设计内容')).toBeTruthy()
+    expect(screen.queryByText('南模生物 · 管理端')).toBeNull()
     expect(screen.queryByLabelText('管理端导航')).toBeNull()
     expect(screen.queryByText('实体管理')).toBeNull()
   })

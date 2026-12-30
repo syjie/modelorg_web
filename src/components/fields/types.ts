@@ -94,12 +94,27 @@ const INLINE_READONLY_TYPES = new Set([
   'electronicSignature',
 ])
 
+/** 字段是否为实体级持久化计算字段。 */
+export function isComputedField(field: EntityFieldDTO): boolean {
+  const aggregate = field.props_json?.aggregate
+  return Boolean(
+    (field.formula_json &&
+      (field.formula_json.expression || field.formula_json.redacted)) ||
+    (aggregate && typeof aggregate === 'object'),
+  )
+}
+
 /** 字段是否允许在填单表单中编辑。 */
 export function isFormEditableField(field: EntityFieldDTO): boolean {
-  return !FORM_READONLY_TYPES.has(runtimeFieldType(field))
+  return !isComputedField(field) && !FORM_READONLY_TYPES.has(runtimeFieldType(field))
+}
+
+/** 字段是否应出现在填单表单中；计算字段以只读值展示。 */
+export function isFormVisibleField(field: EntityFieldDTO): boolean {
+  return isComputedField(field) || !FORM_READONLY_TYPES.has(runtimeFieldType(field))
 }
 
 /** 字段是否适合在列表单元格内直接编辑。 */
 export function isInlineEditableField(field: EntityFieldDTO): boolean {
-  return !INLINE_READONLY_TYPES.has(runtimeFieldType(field))
+  return !isComputedField(field) && !INLINE_READONLY_TYPES.has(runtimeFieldType(field))
 }

@@ -8,6 +8,7 @@ import FlowCanvas from './FlowCanvas'
 const makeProps = () => ({
   nodes: createDefaultFlowNodes(),
   selectedNodeId: null as string | null,
+  simulationNodeStates: {} as Record<string, string>,
   fieldLabelMap: new Map<string, string>(),
   userNameMap: new Map<string, string>(),
   roleNameMap: new Map<string, string>(),
@@ -16,6 +17,7 @@ const makeProps = () => ({
   onMoveNode: vi.fn(),
   onMoveNodeEnd: vi.fn(),
   onMoveEdge: vi.fn(),
+  onMoveEdgeEnd: vi.fn(),
   onDeleteEdge: vi.fn(),
   onDeleteNode: vi.fn(),
   onConnect: vi.fn(),
@@ -58,6 +60,56 @@ describe('流程画布', () => {
 
     expect(props.onMoveNode).toHaveBeenCalledWith('start', 116, 96)
     expect(props.onMoveNodeEnd).toHaveBeenCalledWith('start', 116, 96, 56, 56)
+  })
+
+  it('节点无障碍名称包含模拟路径状态', () => {
+    const props = makeProps()
+    renderCanvas({
+      ...props,
+      simulationNodeStates: { approval: 'uncertain' },
+    })
+
+    expect(
+      screen.getByRole('button', { name: '选择节点审批人，无法确定' }),
+    ).toBeTruthy()
+  })
+
+  it('并行分叉节点不提供会破坏多分支入口的在后方添加入口', () => {
+    const props = {
+      ...makeProps(),
+      onAddNodeAfter: vi.fn(),
+    }
+    const approval = props.nodes.find((node) => node.nodeId === 'approval')
+    expect(approval).toBeTruthy()
+    props.nodes = [
+      ...props.nodes,
+      {
+        ...approval!,
+        nodeId: 'fork',
+        nodeType: 10,
+        type: 'parallel_fork',
+        nodeName: '并行分叉',
+        nodeDisplayName: '并行分叉',
+        nodeFrom: 'start',
+        nodeTo: ['approval', 'end'],
+        nodeProperty: {
+          joinMode: 'all',
+          requiredCount: 2,
+          joinNodeId: 'join',
+          fieldPrems: [],
+        },
+        nodeX: 480,
+        nodeY: 66,
+      },
+    ]
+    renderCanvas(props)
+
+    expect(
+      screen.getByRole('button', { name: '在审批人后添加审批节点' }),
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole('button', { name: '在并行分叉后添加审批节点' }),
+    ).toBeNull()
   })
 
   it('画布自适应缩放后拖拽位移按缩放比例换算', () => {
@@ -234,5 +286,22 @@ describe('流程画布', () => {
 
     fireEvent.keyDown(window, { key: 'Backspace' })
     expect(props.onDeleteEdge).toHaveBeenCalledWith('start-to-approval', 'start')
+  })
+
+  it('连线拖动结束时通知同一手势', () => {
+    const props = makeProps()
+    const { container } = renderCanvas(props)
+    const hit = container.querySelector('.fc-edge-hit') as SVGPathElement
+
+    fireEvent.pointerDown(hit, { clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(window, { clientX: 130, clientY: 120 })
+    fireEvent.pointerMove(window, { clientX: 160, clientY: 140 })
+    fireEvent.pointerUp(window, { clientX: 160, clientY: 140 })
+
+    expect(props.onMoveEdge).toHaveBeenCalledTimes(2)
+    expect(props.onMoveEdgeEnd).toHaveBeenCalledWith(
+      'start-to-approval',
+      'start',
+    )
   })
 })

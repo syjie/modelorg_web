@@ -43,8 +43,15 @@ export const FLOW_NODE_TYPE_META: Record<
 > = {
   start: { text: '开始', tagClass: 'v-tag-blue' },
   approval: { text: '审批', tagClass: 'v-tag-orange' },
+  handle: { text: '办理', tagClass: 'v-tag-orange' },
   cc: { text: '抄送', tagClass: 'v-tag-blue' },
   condition: { text: '条件', tagClass: 'v-tag-purple' },
+  update_data: { text: '数据更新', tagClass: 'v-tag-blue' },
+  parallel_fork: { text: '并行分叉', tagClass: 'v-tag-purple' },
+  parallel_join: { text: '并行汇合', tagClass: 'v-tag-purple' },
+  delay: { text: '延时', tagClass: 'v-tag-blue' },
+  subflow: { text: '子流程', tagClass: 'v-tag-purple' },
+  external_request: { text: '外部请求', tagClass: 'v-tag-blue' },
   end: { text: '结束', tagClass: 'v-tag-green' },
 }
 

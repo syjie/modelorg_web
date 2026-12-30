@@ -97,7 +97,7 @@ export default function FieldValue({ field, value }: { field: EntityFieldDTO; va
     }
     case 'masterDetail':
     case 'subform':
-      return <Tag color="blue">子表单</Tag>
+      return <Tag color="blue">子表</Tag>
     default:
       return <span>{String(value)}</span>
   }

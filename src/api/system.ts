@@ -4,6 +4,7 @@ export interface UserOption {
   id: number
   username: string
   nickname: string
+  dept_id?: number
 }
 
 export interface DeptOption {

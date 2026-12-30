@@ -1,4 +1,5 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios'
+import { setBusinessClock } from '../utils/businessClock'
 
 // 统一响应契约：{code, msg, data}；code=0 成功，非 0 业务错误。
 const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
@@ -40,6 +41,10 @@ fileHttp.interceptors.request.use(attachToken)
 
 http.interceptors.response.use(
   (resp) => {
+    setBusinessClock(
+      resp.headers?.['x-business-time'],
+      resp.headers?.['x-business-timezone'],
+    )
     const body = resp.data
     if (body && typeof body === 'object' && 'code' in body) {
       if (body.code === 0) {

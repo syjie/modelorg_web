@@ -157,6 +157,11 @@ export type ProcessFormOptions = {
 export type ProcessFormJson = {
   rule: ProcessFormRule[]
   options: ProcessFormOptions
+  designer?: {
+    schemaVersion?: number
+    rules?: DesignRule[]
+    [key: string]: unknown
+  }
 }
 
 /** 字段权限：E 可编辑、R 只读、H 隐藏 */
@@ -229,6 +234,79 @@ export type FlowApproverType =
 /** 多人审批策略 */
 export type FlowMultiApproverStrategy = 'all' | 'any' | 'sequential'
 
+/** 数据更新节点映射来源类型 */
+export type FlowUpdateSourceKind = 'field' | 'system' | 'literal'
+
+/** 数据更新节点缺值处理策略 */
+export type FlowUpdateMissingStrategy = 'error' | 'default' | 'skip'
+
+/** 数据更新节点字段映射 */
+export type FlowUpdateMapping = {
+  target: string
+  type?: string
+  source: {
+    kind: FlowUpdateSourceKind
+    field?: string
+    name?: string
+    value?: unknown
+  }
+  missing: FlowUpdateMissingStrategy
+  default?: unknown
+}
+
+/** 数据更新节点配置：只保存实体与映射元数据，不保存目标记录业务值 */
+export type FlowUpdateConfig = {
+  target_entity_id?: number
+  record_ref?: string
+  mapping: FlowUpdateMapping[]
+}
+
+/** 延时节点配置 */
+export type FlowDelayConfig = {
+  timingMode: 'duration' | 'absolute'
+  durationSeconds: number
+  dueAt: string
+}
+
+/** 子流程输出字段映射 */
+export type FlowSubflowOutputMapping = {
+  source: string
+  target: string
+  missing: FlowUpdateMissingStrategy
+  default?: unknown
+}
+
+/** 子流程同步等待配置：发布版本与字段映射均固定在父流程快照中 */
+export type FlowSubflowConfig = {
+  flowId?: number
+  flowVersionId?: number
+  inputMapping: FlowUpdateMapping[]
+  outputMapping: FlowSubflowOutputMapping[]
+  rejectNextNodeId: string
+  closeNextNodeId: string
+  timeoutNextNodeId: string
+  timeoutSeconds: number
+}
+
+/** 外部响应字段映射 */
+export type FlowExternalResponseMapping = {
+  source: string
+  target: string
+  missing: FlowUpdateMissingStrategy
+  default?: unknown
+}
+
+/** 外部请求节点配置：只保存连接、操作和映射元数据，不保存凭证或业务报文 */
+export type FlowExternalRequestConfig = {
+  connectionId?: number
+  operationId?: number
+  timeoutSeconds: number
+  requestMapping: FlowUpdateMapping[]
+  responseMapping: FlowExternalResponseMapping[]
+  failureMode: string
+  failureNextNodeId: string
+}
+
 /** 节点扩展属性 */
 export type FlowNodeProperty = Record<string, unknown> & {
   handlerType?: 1 | 2 | 3 | 4 | 6
@@ -240,6 +318,15 @@ export type FlowNodeProperty = Record<string, unknown> & {
   enableCountersign?: boolean
   timeoutHours?: number
   allowReject?: boolean
+  requiredFields?: string[]
+  updateConfig?: FlowUpdateConfig
+  delayConfig?: FlowDelayConfig
+  subflowConfig?: FlowSubflowConfig
+  externalRequestConfig?: FlowExternalRequestConfig
+  joinMode?: string
+  requiredCount?: unknown
+  joinNodeId?: string
+  forkNodeId?: string
   copyerAssigneeList?: FillAssignee[]
   copyerConditionConfig?: Record<string, unknown>
   formMemberFieldIds?: string[]
@@ -266,6 +353,13 @@ export const PROCESS_NODE_TYPE = {
   condition: 3,
   approval: 4,
   cc: 6,
+  handle: 8,
+  update_data: 9,
+  parallel_fork: 10,
+  parallel_join: 11,
+  delay: 12,
+  subflow: 13,
+  external_request: 14,
   end: 99,
 } as const
 
@@ -636,3 +730,4 @@ export const normalizeFillConfig = (config: unknown): FillConfig => {
     },
   }
 }
+import type { DesignRule } from './rules'

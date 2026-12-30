@@ -30,6 +30,8 @@ export default function EntityRecords() {
   const [detail, setDetail] = useState<EntityDetailDTO | null>(null)
   const [listLayout, setListLayout] = useState<EntityLayoutDTO | null>(null)
   const [newLayout, setNewLayout] = useState<EntityLayoutDTO | null>(null)
+  const [detailLayout, setDetailLayout] = useState<EntityLayoutDTO | null>(null)
+  const [mobileLayout, setMobileLayout] = useState<EntityLayoutDTO | null>(null)
   const [loading, setLoading] = useState(validId)
   const [loadError, setLoadError] = useState('')
 
@@ -43,18 +45,24 @@ export default function EntityRecords() {
     setDetail(null)
     setListLayout(null)
     setNewLayout(null)
+    setDetailLayout(null)
+    setMobileLayout(null)
     try {
       const entityDetail = await fetchEntityDetail(entityId)
       setDetail(entityDetail)
       if (entityDetail.entity.status !== 1) {
         return
       }
-      const [listResult, newResult] = await Promise.allSettled([
+      const [listResult, newResult, detailResult, mobileResult] = await Promise.allSettled([
         fetchEntityLayout(entityId, 'list'),
         fetchEntityLayout(entityId, 'new'),
+        fetchEntityLayout(entityId, 'detail'),
+        fetchEntityLayout(entityId, 'mobile'),
       ])
       setListLayout(listResult.status === 'fulfilled' ? listResult.value : null)
       setNewLayout(newResult.status === 'fulfilled' ? newResult.value : null)
+      setDetailLayout(detailResult.status === 'fulfilled' ? detailResult.value : null)
+      setMobileLayout(mobileResult.status === 'fulfilled' ? mobileResult.value : null)
     } catch (error) {
       setLoadError(errorMessage(error, '加载实体失败'))
     } finally {
@@ -181,7 +189,13 @@ export default function EntityRecords() {
             {detail.entity.remark || '实体记录'}
           </span>
         </div>
-        <EntityRecordsView detail={detail} listLayout={listLayout} newLayout={newLayout} />
+        <EntityRecordsView
+          detail={detail}
+          listLayout={listLayout}
+          newLayout={newLayout}
+          detailLayout={detailLayout}
+          mobileLayout={mobileLayout}
+        />
       </section>
     </div>
   )

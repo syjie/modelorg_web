@@ -55,7 +55,7 @@ describe('AttachmentInput', () => {
     const { container } = render(
       <ConfigProvider locale={zhCN}>
         <AntdApp>
-          <AttachmentInput value={[1]} onChange={onChange} entityId={1} />
+          <AttachmentInput value={[1]} onChange={onChange} entityId={1} accept="image/*" />
         </AntdApp>
       </ConfigProvider>,
     )
@@ -64,6 +64,7 @@ describe('AttachmentInput', () => {
     expect(fetchAttachments).toHaveBeenCalledWith({ ids: [1] })
 
     const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    expect(input.accept).toBe('image/*')
     const file = new File(['hello'], '图片.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [file] } })
 

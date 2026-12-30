@@ -2,12 +2,14 @@ import type { ReactNode } from 'react'
 import {
   Cascader,
   Checkbox,
+  Button,
   DatePicker,
   Input,
   InputNumber,
   Radio,
   Rate,
   Select,
+  Space,
   Switch,
   Tag,
   TimePicker,
@@ -15,10 +17,11 @@ import {
 import dayjs, { type Dayjs } from 'dayjs'
 
 import type { EntityFieldDTO } from '../../api/entity'
+import { getDescriptionContent } from '../../utils/process/formJson'
 import AttachmentInput from './AttachmentInput'
 import type { FieldOption } from './types'
 import { runtimeFieldType } from './types'
-import { useFieldOptions } from './useOptions'
+import { useFieldOptionsState } from './useOptions'
 
 export interface FieldInputProps {
   field: EntityFieldDTO
@@ -27,6 +30,10 @@ export interface FieldInputProps {
   disabled?: boolean
   placeholder?: string
   options?: FieldOption[]
+  allowedOptions?: string[]
+  loading?: boolean
+  onLookupSearch?: (keyword: string) => void
+  onLookupSelect?: (record: Record<string, unknown>) => void
 }
 
 // FieldInput 运行时字段渲染器（设计器/新增表单/行内编辑共用，禁止复制组件）。
@@ -37,12 +44,29 @@ export default function FieldInput({
   disabled,
   placeholder,
   options: outerOptions,
+  allowedOptions,
+  loading,
+  onLookupSearch,
+  onLookupSelect,
 }: FieldInputProps) {
-  const loadedOptions = useFieldOptions(field)
-  const options = outerOptions ?? loadedOptions
+  const optionState = useFieldOptionsState(field)
+  const candidates = outerOptions ?? optionState.options
+  const options = allowedOptions
+    ? candidates.filter(option => allowedOptions.includes(String(option.value)))
+    : candidates
   const fieldType = runtimeFieldType(field)
   const props = field.props_json || {}
   const multi = !!props.multiple
+  if (!outerOptions && optionState.error) {
+    return (
+      <Space size={6}>
+        <Tag color="error">{optionState.error}</Tag>
+        <Button size="small" onClick={optionState.retry}>
+          重试
+        </Button>
+      </Space>
+    )
+  }
 
   const toDayjs = (raw: unknown): Dayjs | null => {
     if (raw === undefined || raw === null || raw === '') return null
@@ -56,6 +80,13 @@ export default function FieldInput({
     const parsed = Number(raw)
     return Number.isFinite(parsed) ? parsed : undefined
   }
+  const toDecimalText = (raw: unknown): string | undefined =>
+    raw === undefined || raw === null || raw === '' ? undefined : String(raw)
+  const valueText = toDecimalText(value)
+  const rawScale = Number(props.scale)
+  const inferPrecision = valueText?.match(/\.(\d+)$/)?.[1].length
+  const decimalPrecision =
+    Number.isInteger(rawScale) && rawScale >= 0 ? rawScale : inferPrecision
 
   switch (fieldType) {
     case 'input':
@@ -88,6 +119,17 @@ export default function FieldInput({
           onChange={(event) => onChange?.(event.target.value)}
           disabled={disabled}
           placeholder={placeholder || props.placeholder || '请输入手机号'}
+        />
+      )
+    case 'url':
+      return (
+        <Input
+          type="url"
+          inputMode="url"
+          value={value == null ? '' : String(value)}
+          onChange={(event) => onChange?.(event.target.value)}
+          disabled={disabled}
+          placeholder={placeholder || props.placeholder || 'https://example.com'}
         />
       )
     case 'telephone':
@@ -134,8 +176,10 @@ export default function FieldInput({
     case 'stat':
     case 'calculate':
       return (
-        <InputNumber
-          value={toNumber(value)}
+        <InputNumber<string>
+          stringMode
+          precision={decimalPrecision}
+          value={valueText}
           onChange={(next) => onChange?.(next ?? undefined)}
           disabled={disabled || fieldType === 'stat' || fieldType === 'calculate'}
           style={{ width: '100%' }}
@@ -300,7 +344,13 @@ export default function FieldInput({
         <Select
           value={value === '' || value == null ? undefined : String(value)}
           options={options}
-          onChange={(next) => onChange?.(next ? Number(next) : undefined)}
+          onChange={(next) => {
+            onChange?.(next ? Number(next) : undefined)
+            const selected = options.find((option) => String(option.value) === String(next))
+            if (selected?.record) {
+              onLookupSelect?.(selected.record)
+            }
+          }}
           disabled={disabled}
           allowClear
           showSearch
@@ -392,6 +442,7 @@ export default function FieldInput({
           onChange={onChange}
           disabled={disabled}
           entityId={field.entity_id > 0 ? field.entity_id : undefined}
+          accept={typeof props.accept === 'string' ? props.accept : undefined}
         />
       )
     case 'lookup':
@@ -399,22 +450,30 @@ export default function FieldInput({
         <Select
           value={value === '' || value == null ? undefined : String(value)}
           options={options}
-          onChange={(next) => onChange?.(next ? Number(next) : undefined)}
+          onChange={(next) => {
+            onChange?.(next ? Number(next) : undefined)
+            const selected = options.find((option) => String(option.value) === String(next))
+            if (selected?.record) {
+              onLookupSelect?.(selected.record)
+            }
+          }}
           disabled={disabled}
           allowClear
           showSearch
-          optionFilterProp="label"
+          filterOption={false}
+          loading={loading}
+          onSearch={onLookupSearch}
           style={{ width: '100%' }}
           placeholder={placeholder}
         />
       )
     case 'masterDetail':
     case 'subform':
-      return <Tag color="blue">子表单（子表编辑器待接入）</Tag>
+      return <Tag color="blue">子表</Tag>
     case 'divider':
       return <Tag>{field.label}</Tag>
     case 'desc':
-      return <span>{String(props.content ?? props.description ?? placeholder ?? '')}</span>
+      return <span>{getDescriptionContent(props, placeholder ?? '')}</span>
     default:
       return (
         <Input

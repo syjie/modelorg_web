@@ -8,7 +8,12 @@ import type { EntityFieldDTO } from '../../api/entity'
 import FieldFormItem from './FieldFormItem'
 import FieldInput from './FieldInput'
 import FieldValue from './FieldValue'
-import { isFormEditableField, isInlineEditableField, runtimeFieldType } from './types'
+import {
+  isFormEditableField,
+  isFormVisibleField,
+  isInlineEditableField,
+  runtimeFieldType,
+} from './types'
 
 function makeField(overrides: Partial<EntityFieldDTO>): EntityFieldDTO {
   return {
@@ -58,6 +63,40 @@ describe('字段运行态控件', () => {
     expect(onChange).toHaveBeenCalledWith('b')
   })
 
+  it('说明字段统一读取内容、描述和字段级占位文案', () => {
+    render(wrap(
+      <FieldInput
+        field={makeField({
+          type: 'desc',
+          props_json: { formFieldType: 'desc', placeholder: '请阅读须知' },
+        })}
+      />,
+    ))
+    expect(screen.getByText('请阅读须知')).toBeTruthy()
+  })
+
+  it('数值范围校验不经过 Number，超出精确最大值的值会被拦截', async () => {
+    const onFinish = vi.fn()
+    const field = makeField({
+      field: 'amount',
+      type: 'number',
+      label: '金额',
+      validate_json: { max_value: '9007199254740992' },
+    })
+    render(wrap(
+      <Form onFinish={onFinish}>
+        <FieldFormItem field={field} />
+        <Button htmlType="submit">提交</Button>
+      </Form>,
+    ))
+    fireEvent.change(screen.getByRole('spinbutton'), {
+      target: { value: '9007199254740993' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }))
+    expect(await screen.findByText('金额不能大于 9007199254740992')).toBeTruthy()
+    expect(onFinish).not.toHaveBeenCalled()
+  })
+
   it('级联、评分和日期范围使用对应控件', () => {
     const cascade = makeField({
       type: 'cascader',
@@ -94,6 +133,19 @@ describe('字段运行态控件', () => {
     expect(container.querySelector('.ant-picker-range')).toBeTruthy()
   })
 
+  it('数值输入使用字符串模式保留定点小数', () => {
+    const field = makeField({ type: 'number' })
+    render(wrap(
+      <FieldInput
+        field={field}
+        value="99999999999999.99"
+        onChange={() => undefined}
+      />,
+    ))
+    const input = screen.getByRole('spinbutton') as HTMLInputElement
+    expect(input.value).toBe('99999999999999.99')
+  })
+
   it('签名字段沿用附件上传控件，并区分表单编辑与行内编辑', () => {
     const field = makeField({
       type: 'attachment',
@@ -107,6 +159,16 @@ describe('字段运行态控件', () => {
     expect(isFormEditableField(field)).toBe(true)
     expect(isInlineEditableField(field)).toBe(false)
     expect(isFormEditableField(makeField({ props_json: { formFieldType: 'stat' } }))).toBe(false)
+  })
+
+  it('实体计算字段在流程表单中可见但不可编辑', () => {
+    const computed = makeField({
+      type: 'number',
+      props_json: { formFieldType: 'calculate' },
+      formula_json: { expression: 'price * quantity' },
+    })
+    expect(isFormVisibleField(computed)).toBe(true)
+    expect(isFormEditableField(computed)).toBe(false)
   })
 
   it('FieldValue 展示日期范围、级联路径和图片选项名称', () => {
@@ -169,5 +231,48 @@ describe('字段运行态控件', () => {
 
     expect(await screen.findByText('请输入正确的手机号')).toBeTruthy()
     await waitFor(() => expect(onFinish).not.toHaveBeenCalled())
+  })
+
+  it('网址字段使用 URL 输入并校验格式', async () => {
+    const onFinish = vi.fn()
+    const field = makeField({
+      field: 'website',
+      label: '网址',
+      validate_json: { format: 'url' },
+      props_json: { formFieldType: 'url' },
+    })
+
+    render(
+      wrap(
+        <Form onFinish={onFinish}>
+          <FieldFormItem field={field} />
+          <Button htmlType="submit">提交</Button>
+        </Form>,
+      ),
+    )
+
+    const input = screen.getByRole('textbox')
+    expect(input.getAttribute('type')).toBe('url')
+    fireEvent.change(input, { target: { value: 'not-a-url' } })
+    fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }))
+
+    expect(await screen.findByText('请输入正确的网址')).toBeTruthy()
+    await waitFor(() => expect(onFinish).not.toHaveBeenCalled())
+  })
+
+  it('字段规则提示以状态区域渲染并在规则撤销后消失', () => {
+    const field = makeField({ field: 'amount', type: 'number', label: '金额' })
+    const { rerender } = render(wrap(
+      <Form>
+        <FieldFormItem field={field} hint="超过限额需说明" />
+      </Form>,
+    ))
+    expect(screen.getByRole('status').textContent).toBe('超过限额需说明')
+    rerender(wrap(
+      <Form>
+        <FieldFormItem field={field} hint="" />
+      </Form>,
+    ))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })

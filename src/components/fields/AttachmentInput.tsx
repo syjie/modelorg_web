@@ -14,10 +14,17 @@ export interface AttachmentInputProps {
   onChange?: (value: number[]) => void
   disabled?: boolean
   entityId?: number
+  accept?: string
 }
 
 // AttachmentInput 附件字段控件：上传得到附件 ID 数组，展示原始文件名并支持下载/移除。
-export default function AttachmentInput({ value, onChange, disabled, entityId }: AttachmentInputProps) {
+export default function AttachmentInput({
+  value,
+  onChange,
+  disabled,
+  entityId,
+  accept,
+}: AttachmentInputProps) {
   const { message } = App.useApp()
   const [meta, setMeta] = useState<Record<number, AttachmentDTO>>({})
   const [uploading, setUploading] = useState(false)
@@ -91,6 +98,7 @@ export default function AttachmentInput({ value, onChange, disabled, entityId }:
       ))}
       {!disabled && (
         <Upload
+          accept={accept}
           showUploadList={false}
           disabled={uploading}
           beforeUpload={(file) => {

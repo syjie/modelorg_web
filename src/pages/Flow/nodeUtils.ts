@@ -16,15 +16,31 @@ export interface EditorNode extends Omit<FlowNodeDTO, 'id' | 'flow_id'> {
 export interface NodeTypeMeta {
   text: string
   hint: string
-  icon: 'play_arrow' | 'task_alt' | 'mail' | 'account_tree' | 'check_circle'
+  icon:
+    | 'play_arrow'
+    | 'task_alt'
+    | 'assignment'
+    | 'edit'
+    | 'mail'
+    | 'account_tree'
+    | 'link'
+    | 'history'
+    | 'check_circle'
   defaultName: string
 }
 
 export const NODE_TYPE_META: Record<FlowNodeType, NodeTypeMeta> = {
   start: { text: '开始', hint: '流程起点', icon: 'play_arrow', defaultName: '发起' },
   approval: { text: '审批', hint: '审批人处理', icon: 'task_alt', defaultName: '审批' },
+  handle: { text: '办理', hint: '办理人补充并完成', icon: 'assignment', defaultName: '办理' },
   cc: { text: '抄送', hint: '抄送通知', icon: 'mail', defaultName: '抄送' },
   condition: { text: '条件', hint: '按字段分流', icon: 'account_tree', defaultName: '条件分支' },
+  update_data: { text: '数据更新', hint: '更新目标记录字段', icon: 'edit', defaultName: '数据更新' },
+  parallel_fork: { text: '并行分叉', hint: '创建多个并行分支', icon: 'account_tree', defaultName: '并行分叉' },
+  parallel_join: { text: '并行汇合', hint: '全部分支完成后继续', icon: 'link', defaultName: '并行汇合' },
+  delay: { text: '延时', hint: '等待指定时刻或时长', icon: 'history', defaultName: '延时等待' },
+  subflow: { text: '子流程', hint: '同步运行固定发布版本', icon: 'account_tree', defaultName: '子流程' },
+  external_request: { text: '外部请求', hint: '调用已批准连接并映射响应', icon: 'link', defaultName: '外部请求' },
   end: { text: '结束', hint: '流程终点', icon: 'check_circle', defaultName: '结束' },
 }
 

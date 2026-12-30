@@ -5,6 +5,7 @@ export interface Me {
   username: string
   nickname: string
   dept_id?: number
+  dept_name?: string
   is_super: boolean
   must_change_password?: boolean
 }

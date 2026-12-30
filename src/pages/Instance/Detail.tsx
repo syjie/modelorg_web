@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { App, Button, Tag } from 'antd'
 
 import type { FlowInstanceDetailDTO } from '../../api/workflow'
@@ -11,12 +11,15 @@ import { errorMessage } from '../../utils/error'
 import { FLOW_INSTANCE_STATUS_META } from '../../utils/flowStatus'
 import { formatDateTime } from '../../utils/format'
 import InstanceActionPanel from './InstanceActionPanel'
+import InstanceNodeExecutions from './InstanceNodeExecutions'
 import { ActivityTimeline, InstanceProgress } from './InstanceTimeline'
 import RecordPanel from './RecordPanel'
 
 export default function InstanceDetail() {
   const { id } = useParams()
+  const [searchParams] = useSearchParams()
   const instanceId = Number(id)
+  const referencedField = searchParams.get('field') || undefined
   const navigate = useNavigate()
   const { message } = App.useApp()
   const user = useAuthStore((state) => state.user)
@@ -52,7 +55,7 @@ export default function InstanceDetail() {
     void loadDetail()
   }, [loadDetail])
 
-  const lookupOptions = useLookupOptions(detail?.fields, detail?.relations)
+  const lookupOptions = useLookupOptions(detail?.fields, detail?.relations, { rules: detail?.flow.form_json?.designer?.rules })
   const invalidId = !Number.isInteger(instanceId) || instanceId <= 0
 
   if (loadError || invalidId) {
@@ -87,6 +90,13 @@ export default function InstanceDetail() {
 
   const { instance, flow } = detail
   const statusMeta = FLOW_INSTANCE_STATUS_META[instance.status] || FLOW_INSTANCE_STATUS_META[0]
+  const activeNodeNames = (detail.active_node_keys ?? [])
+    .map((nodeKey) => detail.nodes.find((node) => node.node_key === nodeKey)?.name)
+    .filter((name): name is string => Boolean(name))
+  const currentNodeName =
+    activeNodeNames.length > 0
+      ? activeNodeNames.join('、')
+      : instance.current_node_name || instance.current_node_key || '—'
 
   const handleReadCc = async (ccId: number) => {
     setReadingCcId(ccId)
@@ -147,13 +157,30 @@ export default function InstanceDetail() {
             <span className="instance-meta-label">流程</span>
             <span>{flow.name || instance.flow_name || `流程 #${instance.flow_id}`}</span>
           </div>
+          {instance.flow_version_id ? (
+            <div>
+              <span className="instance-meta-label">固定版本</span>
+              <span>#{instance.flow_version_id}</span>
+            </div>
+          ) : null}
+          {instance.parent_instance_id ? (
+            <div>
+              <span className="instance-meta-label">父实例</span>
+              <span>
+                #{instance.parent_instance_id}
+                {(instance.nesting_depth || 0) > 0
+                  ? `（嵌套 ${instance.nesting_depth} 层）`
+                  : ''}
+              </span>
+            </div>
+          ) : null}
           <div>
             <span className="instance-meta-label">发起人</span>
             <span>{instance.applicant_name || `用户 #${instance.applicant_uid}`}</span>
           </div>
           <div>
             <span className="instance-meta-label">当前节点</span>
-            <span>{instance.current_node_name || instance.current_node_key || '—'}</span>
+            <span>{currentNodeName}</span>
           </div>
           <div>
             <span className="instance-meta-label">发起时间</span>
@@ -188,7 +215,13 @@ export default function InstanceDetail() {
                 {detail.entity.name}
               </span>
             </div>
-            <RecordPanel fields={detail.fields} record={detail.record} />
+            <RecordPanel
+              entityId={detail.entity.id}
+              fields={detail.fields}
+              formJson={detail.flow.form_json}
+              record={detail.record}
+              focusField={referencedField}
+            />
           </section>
 
           <section className="v-panel">
@@ -198,8 +231,12 @@ export default function InstanceDetail() {
               nodes={detail.nodes}
               tasks={detail.tasks}
               ccs={detail.ccs}
+              executions={detail.node_executions}
+              activeNodeKeys={detail.active_node_keys}
             />
           </section>
+
+          <InstanceNodeExecutions detail={detail} onUpdated={setDetail} />
         </div>
 
         <div className="instance-side">
@@ -250,7 +287,11 @@ export default function InstanceDetail() {
 
           <section className="v-panel">
             <div className="v-panel-head">评论与日志</div>
-            <ActivityTimeline comments={detail.comments} logs={detail.logs} />
+            <ActivityTimeline
+              comments={detail.comments}
+              logs={detail.logs}
+              nodes={detail.nodes}
+            />
           </section>
         </div>
       </div>

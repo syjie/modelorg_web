@@ -1,6 +1,7 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { App, Tooltip } from 'antd'
 
+import type { EntityListItem } from '../../../api/entity'
 import type { DeptOption, RoleDTO, UserOption } from '../../../api/system'
 import Icon from '../../../components/icons'
 import type { ProcessFormJson } from '../../../types/process'
@@ -9,6 +10,7 @@ import type {
   FlowEdgePoint,
   FlowGraphNode,
   FlowNodeKey,
+  FlowReferenceFocus,
 } from '../../../utils/process/flowDesign'
 import {
   FLOW_NODE_PALETTE,
@@ -25,35 +27,59 @@ import {
 } from '../../../utils/process/flowDesign'
 import FlowCanvas from './FlowCanvas'
 import FlowNodeInspector from './FlowNodeInspector'
+import type {
+  FlowSimulationEdgeState,
+  FlowSimulationNodeState,
+} from '../../../utils/process/flowSimulation'
 
 interface FlowDesignerProps {
+  computedFields?: ReadonlySet<string>
+  currentFlowId?: number
   nodes: FlowGraphNode[]
   formJson: ProcessFormJson
   users: UserOption[]
   depts: DeptOption[]
   roles: RoleDTO[]
+  entities?: EntityListItem[]
   disabled?: boolean
   selectedNodeId: string | null
   errorNodeIds?: string[]
+  simulationNodeStates?: FlowSimulationNodeState
+  simulationEdgeStates?: FlowSimulationEdgeState
+  referenceFocus?: FlowReferenceFocus
   onSelectNode: (nodeId: string | null) => void
-  onChange: (nodes: FlowGraphNode[]) => void
+  onChange: (nodes: FlowGraphNode[], coalesceKey?: string) => void
 }
 
 /** 流程设计器：节点面板、可视化画布与属性配置 */
 export default function FlowDesigner({
+  computedFields,
+  currentFlowId,
   nodes,
   formJson,
   users,
   depts,
   roles,
+  entities = [],
   disabled = false,
   selectedNodeId,
   errorNodeIds = [],
+  simulationNodeStates,
+  simulationEdgeStates,
+  referenceFocus,
   onSelectNode,
   onChange,
 }: FlowDesignerProps) {
   const { message } = App.useApp()
   const selectedNode = nodes.find((node) => node.nodeId === selectedNodeId) || null
+  const gestureSequenceRef = useRef(0)
+  const nodeGestureKeyRef = useRef<string | null>(null)
+  const edgeGestureKeyRef = useRef<string | null>(null)
+
+  const nextGestureKey = (kind: string, targetId: string) => {
+    gestureSequenceRef.current += 1
+    return `${kind}:${targetId}:${Date.now()}:${gestureSequenceRef.current}`
+  }
 
   const descriptors = useMemo(() => getFormFieldDescriptors(formJson), [formJson])
   const fieldLabelMap = useMemo(
@@ -114,10 +140,15 @@ export default function FlowDesigner({
 
   const handleMoveNode = (nodeId: string, x: number, y: number) => {
     if (disabled) return
+    if (!nodeGestureKeyRef.current) {
+      nodeGestureKeyRef.current = nextGestureKey('node', nodeId)
+    }
+    const gestureKey = nodeGestureKeyRef.current
     onChange(
       nodes.map((node) =>
         node.nodeId === nodeId ? { ...node, nodeX: x, nodeY: y } : node,
       ),
+      gestureKey,
     )
   }
 
@@ -129,6 +160,9 @@ export default function FlowDesigner({
     originY: number,
   ) => {
     if (disabled) return
+    const gestureKey =
+      nodeGestureKeyRef.current || nextGestureKey('node', nodeId)
+    nodeGestureKeyRef.current = null
     const finalNodes = nodes.map((node) =>
       node.nodeId === nodeId ? { ...node, nodeX: x, nodeY: y } : node,
     )
@@ -140,7 +174,7 @@ export default function FlowDesigner({
       nodeId === secondNodeId
         ? reflowIfDirectionChanged(previousNodes, finalNodes, { x, y })
         : finalNodes
-    if (next !== finalNodes) onChange(next)
+    if (next !== finalNodes) onChange(next, gestureKey)
   }
 
   const handleConnect = (sourceNodeId: string, targetNodeId: string) => {
@@ -161,6 +195,10 @@ export default function FlowDesigner({
     bend: FlowEdgePoint | null,
   ) => {
     if (disabled) return
+    if (!edgeGestureKeyRef.current) {
+      edgeGestureKeyRef.current = nextGestureKey('edge', edgeId)
+    }
+    const gestureKey = edgeGestureKeyRef.current
     onChange(
       nodes.map((node) => {
         if (node.nodeId !== sourceNodeId) return node
@@ -178,7 +216,12 @@ export default function FlowDesigner({
         }
         return { ...node, extra }
       }),
+      gestureKey,
     )
+  }
+
+  const handleMoveEdgeEnd = () => {
+    edgeGestureKeyRef.current = null
   }
 
   const handleDeleteEdge = (edgeId: string, sourceNodeId: string) => {
@@ -237,6 +280,8 @@ export default function FlowDesigner({
           nodes={nodes}
           selectedNodeId={selectedNodeId}
           errorNodeIds={errorNodeIds}
+          simulationNodeStates={simulationNodeStates}
+          simulationEdgeStates={simulationEdgeStates}
           disabled={disabled}
           fieldLabelMap={fieldLabelMap}
           userNameMap={userNameMap}
@@ -249,6 +294,7 @@ export default function FlowDesigner({
           onAddNodeAfter={(nodeId, type) => handleAddNode(type, nodeId)}
           onConnect={handleConnect}
           onMoveEdge={handleMoveEdge}
+          onMoveEdgeEnd={handleMoveEdgeEnd}
           onDeleteEdge={handleDeleteEdge}
           onDropNode={(type, x, y) => {
             if (disabled) return
@@ -264,13 +310,17 @@ export default function FlowDesigner({
       </section>
 
       <FlowNodeInspector
+        computedFields={computedFields}
         node={selectedNode}
         nodes={nodes}
         formJson={formJson}
         users={users}
         depts={depts}
         roles={roles}
+        entities={entities}
+        currentFlowId={currentFlowId}
         disabled={disabled}
+        referenceFocus={referenceFocus}
         onNodesChange={onChange}
         onDeleteNode={handleDeleteNode}
         onAddNodeAfter={(type) => handleAddNode(type, selectedNode?.nodeId)}

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { App, Button, Space, Tooltip } from 'antd'
 import { CheckOutlined, CloseOutlined } from '@ant-design/icons'
 
@@ -13,17 +13,33 @@ export interface InlineEditableCellProps {
   field: EntityFieldDTO
   record: RecordRow
   options?: Array<{ label: string; value: string }>
+  loading?: boolean
+  onLookupSearch?: (keyword: string) => void
   onSaved?: () => void
+  readOnly?: boolean
 }
 
 // InlineEditableCell 列表单元格点击即改：单格 patch + update_time 乐观锁。
-export default function InlineEditableCell({ entityId, field, record, options, onSaved }: InlineEditableCellProps) {
+export default function InlineEditableCell({
+  entityId,
+  field,
+  record,
+  options,
+  loading,
+  onLookupSearch,
+  onSaved,
+  readOnly = false,
+}: InlineEditableCellProps) {
   const { message } = App.useApp()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<any>(undefined)
   const [saving, setSaving] = useState(false)
 
-  const editable = isInlineEditableField(field)
+  const editable = !readOnly && isInlineEditableField(field)
+
+  useEffect(() => {
+    if (readOnly) setEditing(false)
+  }, [readOnly])
 
   const editValue = (): any => {
     if (field.type === 'lookup') {
@@ -48,7 +64,7 @@ export default function InlineEditableCell({ entityId, field, record, options, o
   }
 
   const save = async () => {
-    if (saving) {
+    if (!editable || saving) {
       return
     }
     setSaving(true)
@@ -98,6 +114,8 @@ export default function InlineEditableCell({ entityId, field, record, options, o
         value={draft}
         onChange={setDraft}
         options={options}
+        loading={loading}
+        onLookupSearch={onLookupSearch}
       />
       <Button
         size="small"

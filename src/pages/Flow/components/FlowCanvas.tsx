@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { Popconfirm, Tooltip } from 'antd'
 
+import { hasVisibleDesignOverlay } from '../../../utils/designOverlay'
 import Icon from '../../../components/icons'
 import type {
   FlowCanvasEdge,
@@ -29,11 +30,19 @@ export const FLOW_NODE_HEIGHT = 64
 const STAGE_PADDING = 40
 const FIT_MARGIN = 12
 const MIN_FIT_SCALE = 0.25
+const SIMULATION_STATE_TEXT: Record<string, string> = {
+  passed: '已走',
+  current: '当前',
+  not_taken: '未走',
+  uncertain: '无法确定',
+}
 
 interface FlowCanvasProps {
   nodes: FlowGraphNode[]
   selectedNodeId: string | null
   errorNodeIds?: string[]
+  simulationNodeStates?: Record<string, string>
+  simulationEdgeStates?: Record<string, string>
   disabled?: boolean
   fieldLabelMap: Map<string, string>
   userNameMap: Map<string, string>
@@ -52,6 +61,7 @@ interface FlowCanvasProps {
   onAddNodeAfter?: (nodeId: string, type: FlowNodeKey) => void
   onConnect?: (sourceNodeId: string, targetNodeId: string) => void
   onMoveEdge?: (edgeId: string, sourceNodeId: string, bend: FlowEdgePoint | null) => void
+  onMoveEdgeEnd?: (edgeId: string, sourceNodeId: string) => void
   onDeleteEdge?: (edgeId: string, sourceNodeId: string) => void
   onDropNode?: (type: FlowNodeKey, x: number, y: number) => void
 }
@@ -243,6 +253,8 @@ export default function FlowCanvas({
   nodes,
   selectedNodeId,
   errorNodeIds = [],
+  simulationNodeStates,
+  simulationEdgeStates,
   disabled = false,
   fieldLabelMap,
   userNameMap,
@@ -255,6 +267,7 @@ export default function FlowCanvas({
   onAddNodeAfter,
   onConnect,
   onMoveEdge,
+  onMoveEdgeEnd,
   onDeleteEdge,
   onDropNode,
 }: FlowCanvasProps) {
@@ -278,6 +291,7 @@ export default function FlowCanvas({
   const moveNodeRef = useRef(onMoveNode)
   const moveNodeEndRef = useRef(onMoveNodeEnd)
   const moveEdgeRef = useRef(onMoveEdge)
+  const moveEdgeEndRef = useRef(onMoveEdgeEnd)
   const connectRef = useRef(onConnect)
   const nodesRef = useRef(nodes)
   const viewportRef = useRef<HTMLDivElement | null>(null)
@@ -297,6 +311,10 @@ export default function FlowCanvas({
   useEffect(() => {
     moveEdgeRef.current = onMoveEdge
   }, [onMoveEdge])
+
+  useEffect(() => {
+    moveEdgeEndRef.current = onMoveEdgeEnd
+  }, [onMoveEdgeEnd])
 
   useEffect(() => {
     connectRef.current = onConnect
@@ -415,6 +433,10 @@ export default function FlowCanvas({
         return
       }
       if (edgeDragRef.current) {
+        moveEdgeEndRef.current?.(
+          edgeDragRef.current.edgeId,
+          edgeDragRef.current.sourceNodeId,
+        )
         edgeDragRef.current = null
         setDraggingEdgeId(null)
       }
@@ -504,6 +526,7 @@ export default function FlowCanvas({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (disabled || event.repeat) return
       if (event.key !== 'Delete' && event.key !== 'Backspace') return
+      if (event.isComposing || event.defaultPrevented || hasVisibleDesignOverlay()) return
       const eventTarget =
         event.target instanceof HTMLElement ? event.target : null
       if (
@@ -586,7 +609,19 @@ export default function FlowCanvas({
       event.dataTransfer.getData('application/x-flow-node') ||
       event.dataTransfer.getData('text/plain')
     ) as FlowNodeKey
-    if (!['start', 'approval', 'cc', 'condition', 'end'].includes(type)) return
+    if (
+      ![
+        'start',
+        'approval',
+        'handle',
+        'update_data',
+        'cc',
+        'condition',
+        'end',
+      ].includes(type)
+    ) {
+      return
+    }
     const rect = stageRef.current?.getBoundingClientRect()
     if (!rect) return
     event.preventDefault()
@@ -708,6 +743,10 @@ export default function FlowCanvas({
     const labelWidth = Array.from(label).length * 12 + 16
     const selected = selectedEdgeId === edge.id
     const dragging = draggingEdgeId === edge.id
+    const simulationState = simulationEdgeStates?.[`${edge.source}->${edge.target}`]
+    const simulationStateText = simulationState
+      ? SIMULATION_STATE_TEXT[simulationState] || simulationState
+      : ''
     const showHandle =
       !disabled && Boolean(onMoveEdge) && (selected || hoverEdgeId === edge.id)
     return (
@@ -715,6 +754,11 @@ export default function FlowCanvas({
         key={edge.id}
         className={`fc-edge-group is-${edge.kind}${selected ? ' is-selected' : ''}${
           dragging ? ' is-dragging' : ''
+        }${simulationState ? ` is-simulation-${simulationState}` : ''}`}
+        data-simulation-state={simulationState}
+        role="group"
+        aria-label={`${source.nodeName}到${target.nodeName}${
+          simulationStateText ? `，${simulationStateText}` : ''
         }`}
         onClick={(event) => {
           event.stopPropagation()
@@ -722,6 +766,11 @@ export default function FlowCanvas({
           onSelectNode(null)
         }}
       >
+        {simulationStateText && (
+          <title>
+            {source.nodeName}到{target.nodeName}：{simulationStateText}
+          </title>
+        )}
         <path
           className={`fc-edge is-${edge.kind} is-${edge.lineShape}`}
           data-line-shape={edge.lineShape}
@@ -894,6 +943,10 @@ export default function FlowCanvas({
               node.type === 'start' || node.type === 'end' || node.type === 'condition'
             const selected = node.nodeId === selectedNodeId
             const hasError = errorNodeIds.includes(node.nodeId)
+            const simulationState = simulationNodeStates?.[node.nodeId]
+            const simulationStateText = simulationState
+              ? SIMULATION_STATE_TEXT[simulationState] || simulationState
+              : ''
             const dragging = node.nodeId === draggingNodeId
             const isConnectionSource =
               node.nodeId === connectingSourceId ||
@@ -917,12 +970,15 @@ export default function FlowCanvas({
                 data-node-id={node.nodeId}
                 role="button"
                 tabIndex={0}
-                aria-label={`选择节点${node.nodeName}`}
+                aria-label={`选择节点${node.nodeName}${
+                  simulationStateText ? `，${simulationStateText}` : ''
+                }`}
                 className={`fc-node${selected ? ' is-selected' : ''}${dragging ? ' is-dragging' : ''}${
                   disabled ? ' is-readonly' : ''
                 }${hasError ? ' is-error' : ''}${isConnectionSource ? ' is-connecting-source' : ''}${
                   canReceiveConnection ? ' is-connect-target' : ''
-                } fc-node--${node.type}`}
+                }${simulationState ? ` is-simulation-${simulationState}` : ''} fc-node--${node.type}`}
+                data-simulation-state={simulationState}
                 style={{
                   left: position.x,
                   top: position.y,
@@ -974,7 +1030,9 @@ export default function FlowCanvas({
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => event.stopPropagation()}
                   >
-                    {onAddNodeAfter && node.type !== 'end' && (
+                    {onAddNodeAfter &&
+                      node.type !== 'end' &&
+                      node.type !== 'parallel_fork' && (
                       <Tooltip title="在后方添加审批节点">
                         <button
                           type="button"

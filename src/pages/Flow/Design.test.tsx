@@ -19,9 +19,14 @@ import {
   fetchFlowDefinitionVersion,
   fetchFlowDefinitionVersions,
   offlineFlowDefinition,
+  openFlowDraft,
+  previewFlowDraft,
+  publishFlowDraft,
+  saveFlowDraft,
   publishFlowDefinition,
   rollbackFlowDefinitionVersion,
   saveFlowDesign,
+  validateFlowDesign,
 } from '../../api/workflow'
 import type { FillConfig, ProcessFlowNode, ProcessFormJson } from '../../types/process'
 import { defaultFillConfig } from '../../types/process'
@@ -54,10 +59,15 @@ vi.mock('../../api/workflow', async (importOriginal) => {
     fetchFlowDefinitionVersions: vi.fn(),
     fetchFlowDefinitionVersion: vi.fn(),
     saveFlowDesign: vi.fn(),
+    openFlowDraft: vi.fn(),
+    previewFlowDraft: vi.fn(),
+    publishFlowDraft: vi.fn(),
+    saveFlowDraft: vi.fn(),
     saveFlowNodes: vi.fn(),
     publishFlowDefinition: vi.fn(),
     offlineFlowDefinition: vi.fn(),
     rollbackFlowDefinitionVersion: vi.fn(),
+    validateFlowDesign: vi.fn(),
     updateFlowDefinition: vi.fn(),
   }
 })
@@ -274,6 +284,64 @@ const makeDetail = (
   }
 }
 
+const makeMatrixScaleDetail = (): FlowDefinitionDetailDTO => {
+  const detail = makeDetail()
+  const fields = Array.from({ length: 50 }, (_, index): EntityFieldDTO => ({
+    ...FIELDS[0],
+    id: index + 100,
+    field: `field_${index}`,
+    label: `字段${index}`,
+    sort: index + 1,
+  }))
+  const form: ProcessFormJson = {
+    rule: fields.map((field) => ({
+      type: 'input',
+      field: field.field,
+      title: field.label,
+      props: { formFieldType: 'input' },
+    })),
+    options: {},
+  }
+  const [start, approval, end] = makeFlowJson()
+  const editablePermissions = fields.map((field) => ({
+    fieldId: field.field,
+    fieldName: field.label,
+    perm: 'E' as const,
+  }))
+  const readonlyPermissions = editablePermissions.map((permission) => ({
+    ...permission,
+    perm: 'R' as const,
+  }))
+  const approvals: ProcessFlowNode[] = Array.from({ length: 11 }, (_, index) => ({
+    ...approval,
+    nodeId: `approval_${index}`,
+    nodeName: `审批${index}`,
+    nodeDisplayName: `审批${index}`,
+    nodeFrom: index === 0 ? 'start' : `approval_${index - 1}`,
+    nodeTo: [index === 10 ? 'end' : `approval_${index + 1}`],
+    nodeX: 160 + index * 180,
+    nodeProperty: {
+      ...approval.nodeProperty,
+      fieldPrems: readonlyPermissions,
+    },
+  }))
+  detail.fields = fields
+  detail.definition.form_json = form
+  detail.definition.flow_json = [
+    {
+      ...start,
+      nodeTo: ['approval_0'],
+      nodeProperty: {
+        ...start.nodeProperty,
+        fieldPrems: editablePermissions,
+      },
+    },
+    ...approvals,
+    { ...end, nodeFrom: 'approval_10' },
+  ]
+  return detail
+}
+
 const VERSION: FlowDesignVersionDTO = {
   id: 101,
   flow_id: 1,
@@ -323,11 +391,11 @@ const mergeSavedDetail = (
   }
 }
 
-const renderPage = () =>
+const renderPage = (url = '/admin/flows/1') =>
   render(
     <ConfigProvider locale={zhCN}>
       <AntdApp>
-        <MemoryRouter initialEntries={['/admin/flows/1']}>
+        <MemoryRouter initialEntries={[url]}>
           <Routes>
             <Route path="/admin/flows/:id" element={<FlowDesign />} />
             <Route path="/admin/flows" element={<div>流程列表页</div>} />
@@ -392,10 +460,228 @@ describe('流程设计器 /admin/flows/:id', () => {
     vi.mocked(rollbackFlowDefinitionVersion).mockResolvedValue(makeDetail())
   })
 
+  it('表单复制粘贴与删除使用当前字段，输入法、输入框和抽屉不触发快捷键', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByText('事由', { selector: '.fd-field-label' }))
+    const copy = { key: 'd', ctrlKey: true }
+    fireEvent.keyDown(window, { ...copy, isComposing: true })
+    fireEvent.keyDown(screen.getByDisplayValue('事由'), copy)
+    fireEvent.keyDown(window, { key: 'c', metaKey: true })
+    expect(screen.getByText('共 2 个字段')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'v', metaKey: true })
+    expect(screen.getByText('共 3 个字段')).toBeTruthy()
+    fireEvent.keyDown(window, copy)
+    expect(screen.getByText('共 4 个字段')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '权限矩阵' }))
+    await screen.findByText('复制节点权限')
+    fireEvent.keyDown(window, { key: 'Delete' })
+    expect(screen.getByText('共 4 个字段')).toBeTruthy()
+    fireEvent.click(document.querySelector('.ant-drawer-close')!)
+    await waitFor(() => expect(document.querySelector('.ant-drawer-open')).toBeNull())
+    fireEvent.keyDown(window, { key: 'Delete' })
+    const confirm = screen.queryByRole('button', { name: '删除并清理' })
+    if (confirm) fireEvent.click(confirm)
+    expect(screen.getByText('共 3 个字段')).toBeTruthy()
+    expect(screen.getByText('事由', { selector: '.fd-field-label' })).toBeTruthy()
+  })
+
+  it('删除含条件与审批人来源的字段必须逐项授权，取消不改配置，撤销可恢复引用', async () => {
+    const detail = makeDetail({ withCondition: true })
+    const flow = makeFlowJson({ withCondition: true })
+    flow[1].nodeProperty!.groupConditions![0].conditionList = [
+      { id: 'purchase', field: 'reason', op: 'eq', value: '采购' },
+    ]
+    flow[2].nodeProperty!.formMemberFieldIds = ['reason']
+    detail.flow_json = flow
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValueOnce(detail)
+    renderPage()
+    await screen.findByText('费用报销单')
+    const open = async () => {
+      fireEvent.click(screen.getByRole('button', { name: '删除事由' }))
+      return within(await screen.findByRole('dialog'))
+    }
+    const dialog = await open()
+    expect(dialog.getAllByRole('checkbox')).toHaveLength(2)
+    expect(dialog.getByText(/节点「部门审批」的字段权限/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('checkbox', { name: /条件组/ }))
+    expect((dialog.getByRole('button', { name: '删除并清理' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(dialog.getByRole('button', { name: /取\s*消/ }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByText('有未保存修改')).toBeNull()
+    const reopened = await open()
+    for (const item of reopened.getAllByRole('checkbox')) {
+      expect((item as HTMLInputElement).checked).toBe(false)
+      fireEvent.click(item)
+    }
+    fireEvent.click(reopened.getByRole('button', { name: '删除并清理' }))
+    await screen.findByText('共 1 个字段')
+    fireEvent.click(screen.getByRole('button', { name: /^撤\s*销$/ }))
+    expect(screen.getByText('共 2 个字段')).toBeTruthy()
+    expect(screen.queryByText('有未保存修改')).toBeNull()
+    const restored = await open()
+    expect(restored.getByRole('checkbox', { name: /人员来源/ })).toBeTruthy()
+    expect(restored.getByRole('checkbox', { name: /条件组/ })).toBeTruthy()
+  })
+
+  it('从字段引用抽屉定位审批权限，查看不修改设计', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByText('金额', { selector: '.fd-field-label' }))
+    fireEvent.click(screen.getByRole('button', { name: '查看字段引用' }))
+    fireEvent.click(await screen.findByRole('button', { name: '定位节点「部门审批」的字段权限' }))
+    expect(await screen.findByText('复制节点权限')).toBeTruthy()
+    const cell = await screen.findByRole('button', { name: '金额 · 部门审批 · 只读' })
+    expect(cell.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByText('有未保存修改')).toBeNull()
+  })
+
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+    localStorage.clear()
   })
+
+  it('50×12 矩阵在保存延迟期间忽略旧响应且撤销只回退新增修改', async () => {
+    const detail = makeMatrixScaleDetail()
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(detail)
+    renderPage()
+    expect(await screen.findByDisplayValue('费用报销')).toBeTruthy()
+
+    const startedAt = performance.now()
+    fireEvent.click(screen.getByRole('button', { name: '权限矩阵' }))
+    await waitFor(() =>
+      expect(document.querySelectorAll('.permission-matrix-cell')).toHaveLength(600),
+    )
+    const elapsed = performance.now() - startedAt
+    expect(elapsed).toBeLessThan(8000)
+
+    fireEvent.doubleClick(
+      screen.getByRole('button', { name: '字段0 · 审批0 · 只读' }),
+    )
+    await screen.findByRole('button', { name: '字段0 · 审批0 · 隐藏' })
+    fireEvent.click(document.querySelector('.ant-drawer-close')!)
+    await waitFor(() => expect(document.querySelector('.ant-drawer-open')).toBeNull())
+
+    let finishSave: (() => void) | undefined
+    vi.mocked(saveFlowDesign).mockImplementationOnce(
+      (_id, payload) =>
+        new Promise((resolve) => {
+          finishSave = () => resolve(mergeSavedDetail(detail, payload))
+        }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: '权限矩阵' }))
+    fireEvent.doubleClick(
+      await screen.findByRole('button', { name: '字段1 · 审批1 · 只读' }),
+    )
+    await screen.findByRole('button', { name: '字段1 · 审批1 · 隐藏' })
+    fireEvent.click(document.querySelector('.ant-drawer-close')!)
+    await waitFor(() => expect(document.querySelector('.ant-drawer-open')).toBeNull())
+
+    finishSave?.()
+    expect(
+      await screen.findByText('保存期间有新修改，请再次保存'),
+    ).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+
+    fireEvent.click(screen.getByRole('button', { name: '权限矩阵' }))
+    expect(
+      await screen.findByRole('button', { name: '字段0 · 审批0 · 隐藏' }),
+    ).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: '字段1 · 审批1 · 只读' }),
+    ).toBeTruthy()
+  }, 30000)
+
+  it('矩阵未保存修改在刷新后从稳定本地副本恢复', async () => {
+    const detail = makeMatrixScaleDetail()
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(detail)
+    const firstPage = renderPage()
+    expect(await screen.findByDisplayValue('费用报销')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '权限矩阵' }))
+    fireEvent.doubleClick(
+      await screen.findByRole('button', { name: '字段2 · 审批2 · 只读' }),
+    )
+    await screen.findByRole('button', { name: '字段2 · 审批2 · 隐藏' })
+    fireEvent.click(document.querySelector('.ant-drawer-close')!)
+
+    await waitFor(
+      () =>
+        expect(
+          Object.keys(localStorage).some((key) =>
+            key.startsWith('modelorg:flow-design:'),
+          ),
+        ).toBe(true),
+      { timeout: 3500, interval: 100 },
+    )
+    firstPage.unmount()
+
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(detail)
+    renderPage()
+    const restore = await screen.findByRole('button', { name: '恢复副本' })
+    fireEvent.click(restore)
+    fireEvent.click(screen.getByRole('button', { name: /流程设定/ }))
+    fireEvent.click(screen.getByRole('button', { name: '权限矩阵' }))
+    expect(
+      await screen.findByRole('button', { name: '字段2 · 审批2 · 隐藏' }),
+    ).toBeTruthy()
+  }, 15000)
+
+  it('矩阵复制后批改三格并删除字段，撤销重做及重开后权限一致', async () => {
+    const detail = makeDetail()
+    const form = makeFormJson()
+    form.rule.push({ type: 'input', field: 'memo', title: '说明', props: { formFieldType: 'input' } })
+    const [start, first, end] = makeFlowJson()
+    const review = { ...first, nodeId: 'review', nodeName: '复核', nodeFrom: first.nodeId,
+      nodeProperty: { ...first.nodeProperty, fieldPrems: form.rule.map(({ field }) => ({ fieldId: String(field), perm: 'E' as const })) } }
+    detail.form_json = form
+    detail.flow_json = [start, { ...first, nodeName: '初审', nodeTo: ['review'] }, review, { ...end, nodeFrom: 'review' }]
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValueOnce(detail)
+    const page = renderPage()
+    await screen.findByText('费用报销单')
+    const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+    const close = () => fireEvent.click(document.querySelector('.ant-drawer-close')!)
+    click('权限矩阵')
+    await chooseSelectOption(selectCombobox('权限复制来源节点'), '初审')
+    await chooseSelectOption(selectCombobox('权限复制目标节点'), '复核')
+    click(/^复\s*制$/)
+    fireEvent.mouseDown(screen.getByRole('button', { name: '金额 · 复核 · 只读' }), { button: 0 })
+    fireEvent.mouseEnter(screen.getByRole('button', { name: '说明 · 复核 · 只读' }))
+    fireEvent.mouseUp(window)
+    click('设为隐藏')
+    expect(screen.getAllByRole('button', { name: /· 复核 · 隐藏/ })).toHaveLength(3)
+    close()
+    click('删除事由')
+    fireEvent.click(await screen.findByRole('button', { name: '删除并清理' }))
+    await screen.findByText('共 2 个字段')
+    click(/^撤\s*销$/)
+    expect(screen.getByText('共 3 个字段')).toBeTruthy()
+    click(/^撤\s*销$/)
+    click('权限矩阵')
+    expect(screen.getAllByRole('button', { name: /· 复核 · 只读/ })).toHaveLength(3)
+    close()
+    click(/^重\s*做$/)
+    click(/^重\s*做$/)
+    click(/^保\s*存$/)
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+    const payload = vi.mocked(saveFlowDesign).mock.calls[0][1]
+    expect(payload.form_json?.rule.map((rule) => rule.field)).toEqual(['amount', 'memo'])
+    const perms = payload.flow_json?.find((node) => node.nodeId === 'review')?.nodeProperty?.fieldPrems
+    expect(perms).toEqual(['amount', 'memo'].map((fieldId) => expect.objectContaining({ fieldId, perm: 'H' })))
+    page.unmount()
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValueOnce(mergeSavedDetail(detail, payload))
+    renderPage()
+    await screen.findByText('费用报销单')
+    click(/流程设定/)
+    click('选择节点复核')
+    fireEvent.click(await screen.findByRole('tab', { name: '字段权限' }))
+    for (const label of ['金额', '说明']) {
+      expect((screen.getByRole('checkbox', { name: label + '可见' }) as HTMLInputElement).checked).toBe(false)
+    }
+    click('权限矩阵')
+    expect(screen.getAllByRole('button', { name: /· 复核 · 隐藏/ })).toHaveLength(2)
+  }, 20000)
 
   it('展示三步式设计器并回显三份设计 JSON', async () => {
     vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(
@@ -426,6 +712,54 @@ describe('流程设计器 /admin/flows/:id', () => {
     expect(screen.getAllByText('部门审批').length).toBeGreaterThan(0)
     expect(screen.queryByText('节点列表')).toBeNull()
     expect(screen.queryByRole('button', { name: '添加抄送人节点' })).toBeNull()
+  })
+
+  it('从流程设计器打开只读模拟抽屉', async () => {
+    vi.mocked(validateFlowDesign).mockResolvedValue({
+      valid: true,
+      issues: [],
+      counts: { error: 0, warning: 0, suggestion: 0 },
+    })
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /^模\s*拟$/ }))
+    expect(await screen.findByText('流程只读模拟')).toBeTruthy()
+    expect(validateFlowDesign).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('测试上下文')).toBeTruthy()
+    expect(screen.getByText('样例表单')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '运行模拟' })).toBeTruthy()
+  })
+
+  it('模拟前检查失败时定位阻断节点且不打开抽屉', async () => {
+    vi.mocked(validateFlowDesign).mockResolvedValue({
+      valid: false,
+      issues: [
+        {
+          rule: 'flow.approver_missing',
+          severity: 'error',
+          step: 'flow',
+          node_id: 'approval_1',
+          path: 'flow_json.nodes[approval_1].approver',
+          message: '审批节点缺少处理人',
+        },
+      ],
+      counts: { error: 1, warning: 0, suggestion: 0 },
+    })
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /^模\s*拟$/ }))
+    await waitFor(() =>
+      expect(validateFlowDesign).toHaveBeenCalledTimes(1),
+    )
+    expect(await screen.findByRole('button', { name: '选择节点部门审批' })).toBeTruthy()
+    expect(
+      screen
+        .getByRole('button', { name: '选择节点部门审批' })
+        .className,
+    ).toContain('is-error')
+    expect(screen.queryByText('流程只读模拟')).toBeNull()
   })
 
   it('流程设定可把节点连线切换为曲线并随设计保存', async () => {
@@ -476,6 +810,61 @@ describe('流程设计器 /admin/flows/:id', () => {
     expect(
       payload.flow_json?.find((node) => node.nodeId === 'end'),
     ).toMatchObject({ nodeX: 80, nodeY: 612 })
+  })
+
+  it('单次节点拖动只占用一个撤销步骤', async () => {
+    renderPage()
+    await screen.findByText('费用报销单')
+    fireEvent.click(screen.getByRole('button', { name: /流程设定/ }))
+
+    const initialNode = await screen.findByRole('button', { name: '选择节点部门审批' })
+    const initialLeft = initialNode.style.left
+    const initialTop = initialNode.style.top
+    const drag = (startX: number, startY: number, offset: number) => {
+      const node = screen.getByRole('button', { name: '选择节点部门审批' })
+      fireEvent.pointerDown(node, { clientX: startX, clientY: startY })
+      fireEvent.pointerMove(window, {
+        clientX: startX + offset / 2,
+        clientY: startY,
+      })
+      fireEvent.pointerMove(window, {
+        clientX: startX + offset,
+        clientY: startY,
+      })
+      fireEvent.pointerUp(window, {
+        clientX: startX + offset,
+        clientY: startY,
+      })
+    }
+
+    drag(100, 100, 20)
+    await waitFor(() => {
+      const moved = screen.getByRole('button', { name: '选择节点部门审批' })
+      expect(moved.style.left).not.toBe(initialLeft)
+    })
+    const firstPosition = screen.getByRole('button', { name: '选择节点部门审批' })
+    const firstLeft = firstPosition.style.left
+    const firstTop = firstPosition.style.top
+
+    drag(200, 100, 30)
+    await waitFor(() => {
+      const movedAgain = screen.getByRole('button', { name: '选择节点部门审批' })
+      expect(movedAgain.style.left).not.toBe(firstLeft)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => {
+      const restored = screen.getByRole('button', { name: '选择节点部门审批' })
+      expect(restored.style.left).toBe(firstLeft)
+      expect(restored.style.top).toBe(firstTop)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => {
+      const restored = screen.getByRole('button', { name: '选择节点部门审批' })
+      expect(restored.style.left).toBe(initialLeft)
+      expect(restored.style.top).toBe(initialTop)
+    })
   })
 
   it('删除中间节点会同时移除前后连线，不自动桥接', async () => {
@@ -537,14 +926,102 @@ describe('流程设计器 /admin/flows/:id', () => {
     expect(payload.flow_json).toHaveLength(3)
     const approval = payload.flow_json?.find((node) => node.nodeId === 'approval_1')
     expect(approval?.nodeProperty?.fieldPrems).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ fieldId: 'text', perm: 'R' }),
-      ]),
+      [
+        { fieldId: 'amount', fieldName: '金额', perm: 'R' },
+        { fieldId: 'reason', fieldName: '事由', perm: 'R' },
+      ],
     )
     expect(payload.group_id).toBe(3)
     expect(payload.type).toBe(2)
     expect(payload.bg_color).toBe('#ff684a')
     expect(payload.name).toBe('费用报销')
+  })
+
+  it('未配置或空字段权限在未编辑时保持原样保存', async () => {
+    const detail = makeDetail()
+    const nodes = detail.definition.flow_json
+    const start = nodes?.find((node) => node.nodeId === 'start')
+    const approval = nodes?.find((node) => node.nodeId === 'approval_1')
+    if (start?.nodeProperty) {
+      start.nodeProperty.fieldPrems = []
+    }
+    if (approval?.nodeProperty) {
+      delete approval.nodeProperty.fieldPrems
+    }
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(detail)
+
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+
+    const [, payload] = vi.mocked(saveFlowDesign).mock.calls[0]
+    const startPayload = payload.flow_json?.find((node) => node.nodeId === 'start')
+    const approvalPayload = payload.flow_json?.find((node) => node.nodeId === 'approval_1')
+    expect(startPayload?.nodeProperty?.fieldPrems).toEqual([])
+    expect(approvalPayload?.nodeProperty?.fieldPrems).toBeUndefined()
+  })
+
+  it('引用实体旧权限样例打开步骤后原样保存且不补写 fieldName', async () => {
+    const detail = makeDetail()
+    const approval = detail.definition.flow_json?.find(
+      (node) => node.nodeId === 'approval_1',
+    )
+    if (approval?.nodeProperty) {
+      approval.nodeProperty.fieldPrems = [
+        { fieldId: 'amount', perm: 'R' },
+      ]
+    }
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(detail)
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /流程设定/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+
+    const [, payload] = vi.mocked(saveFlowDesign).mock.calls[0]
+    const approvalPayload = payload.flow_json?.find(
+      (node) => node.nodeId === 'approval_1',
+    )
+    expect(approvalPayload?.nodeProperty?.fieldPrems).toEqual([
+      { fieldId: 'amount', perm: 'R' },
+    ])
+  })
+
+  it('固定自建、普通单与旧布尔权限样例的原样保存基线', async () => {
+    const selfDetail = makeDetail()
+    selfDetail.definition.form_mode = 'self'
+    const selfApproval = selfDetail.definition.flow_json?.find(
+      (node) => node.nodeId === 'approval_1',
+    )
+    if (selfApproval?.nodeProperty) {
+      selfApproval.nodeProperty.fieldPrems = [
+        { fieldId: 'amount', hidden: false, editable: true },
+      ] as never
+    }
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(selfDetail)
+    const selfPage = renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+    const [, selfPayload] = vi.mocked(saveFlowDesign).mock.calls[0]
+    expect(
+      selfPayload.flow_json?.find((node) => node.nodeId === 'approval_1')
+        ?.nodeProperty?.fieldPrems,
+    ).toEqual([{ fieldId: 'amount', perm: 'E' }])
+    selfPage.unmount()
+
+    vi.mocked(saveFlowDesign).mockClear()
+    const normalDetail = makeDetail({ type: 1 })
+    normalDetail.definition.type = 1
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(normalDetail)
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+    const [, normalPayload] = vi.mocked(saveFlowDesign).mock.calls[0]
+    expect(normalPayload.type).toBe(1)
+    expect(normalPayload.flow_json).toEqual([])
   })
 
   it('表单字段可配置文本格式、校验范围与固定默认值并随设计保存', async () => {
@@ -695,6 +1172,26 @@ describe('流程设计器 /admin/flows/:id', () => {
     })
   })
 
+  it('节点基础信息与字段权限分成两个可切换页签', async () => {
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /流程设定/ }))
+    expect(await screen.findByText('审批人配置')).toBeTruthy()
+
+    const basicTab = screen.getByRole('tab', { name: '基础信息' })
+    const permissionTab = screen.getByRole('tab', { name: '字段权限' })
+    expect(basicTab.getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.click(permissionTab)
+    expect(permissionTab.getAttribute('aria-selected')).toBe('true')
+    expect(await screen.findByRole('checkbox', { name: '金额可编辑' })).toBeTruthy()
+
+    fireEvent.click(basicTab)
+    expect(basicTab.getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByText('审批人配置')).toBeTruthy()
+  })
+
   it('审批节点可配置部门负责人策略并保存 E/R/H 字段权限', async () => {
     renderPage()
     expect(await screen.findByText('费用报销单')).toBeTruthy()
@@ -708,14 +1205,14 @@ describe('流程设计器 /admin/flows/:id', () => {
     expect(await screen.findByRole('combobox', { name: '指定部门' })).toBeTruthy()
     await chooseSelectOption(selectCombobox('指定部门'), '研发部')
 
-    const amountPermItem = screen
-      .getByText('金额', { selector: '.fi-perm-label' })
-      .closest('.fi-perm-item') as HTMLElement
-    fireEvent.click(within(amountPermItem).getByRole('radio', { name: '可编辑' }))
-    const reasonPermItem = screen
-      .getByText('事由', { selector: '.fi-perm-label' })
-      .closest('.fi-perm-item') as HTMLElement
-    fireEvent.click(within(reasonPermItem).getByRole('radio', { name: '隐藏' }))
+    fireEvent.click(screen.getByRole('tab', { name: '字段权限' }))
+    const amountEditable = await screen.findByRole('checkbox', { name: '金额可编辑' })
+    fireEvent.click(amountEditable)
+    const reasonVisible = screen.getByRole('checkbox', { name: '事由可见' })
+    fireEvent.click(reasonVisible)
+    const reasonEditable = screen.getByRole('checkbox', { name: '事由可编辑' }) as HTMLInputElement
+    expect(reasonEditable.disabled).toBe(true)
+    expect(reasonEditable.checked).toBe(false)
 
     fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
     await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
@@ -733,6 +1230,49 @@ describe('流程设计器 /admin/flows/:id', () => {
         expect.objectContaining({ fieldId: 'reason', perm: 'H' }),
       ]),
     )
+  })
+
+  it('仅发起、审批和抄送节点配置字段权限，条件与结束节点不配置', async () => {
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(
+      makeDetail({ withCondition: true }),
+    )
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /流程设定/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '选择节点条件分支' }))
+    expect(screen.queryByRole('tab', { name: '字段权限' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '选择节点结束' }))
+    expect(screen.queryByRole('tab', { name: '字段权限' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '选择节点发起人' }))
+    fireEvent.click(await screen.findByRole('tab', { name: '字段权限' }))
+    expect(
+      (screen.getByRole('checkbox', { name: '金额可编辑' }) as HTMLInputElement).checked,
+    ).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+
+    const [, payload] = vi.mocked(saveFlowDesign).mock.calls[0]
+    const fieldPremsOf = (nodeId: string) =>
+      payload.flow_json?.find((node) => node.nodeId === nodeId)?.nodeProperty?.fieldPrems
+
+    expect(fieldPremsOf('start')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ fieldId: 'amount', perm: 'E' }),
+        expect.objectContaining({ fieldId: 'reason', perm: 'E' }),
+      ]),
+    )
+    expect(fieldPremsOf('condition_1')).toBeUndefined()
+    expect(fieldPremsOf('approval_1')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ fieldId: 'amount', perm: 'R' }),
+        expect.objectContaining({ fieldId: 'reason', perm: 'R' }),
+      ]),
+    )
+    expect(fieldPremsOf('end')).toBeUndefined()
   })
 
   it('条件节点可配置条件组字段、操作符、比较值与流转目标', async () => {
@@ -773,7 +1313,7 @@ describe('流程设计器 /admin/flows/:id', () => {
           expect.objectContaining({
             field: 'amount',
             op: 'gte',
-            value: 100,
+            value: '100',
           }),
         ],
       }),
@@ -795,6 +1335,7 @@ describe('流程设计器 /admin/flows/:id', () => {
     fireEvent.blur(fieldKeyInput)
     const confirmDialog = await screen.findByRole('dialog')
     expect(within(confirmDialog).getAllByText('修改字段标识').length).toBeGreaterThan(0)
+    expect(within(confirmDialog).getByText(/共有 2 处引用/)).toBeTruthy()
     fireEvent.click(within(confirmDialog).getByRole('button', { name: '修改并同步' }))
 
     fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
@@ -859,6 +1400,146 @@ describe('流程设计器 /admin/flows/:id', () => {
     await waitFor(() => {
       expect(document.querySelector('.fc-node.is-error')).toBeTruthy()
     })
+  })
+
+  it('服务端检查一次展示独立错误和警告，点击问题可定位节点', async () => {
+    vi.mocked(validateFlowDesign).mockResolvedValue({
+      valid: false,
+      issues: [
+        {
+          rule: 'condition.default_missing',
+          severity: 'error',
+          step: 'flow',
+          node_id: 'approval_1',
+          path: 'nodeProperty.defaultTransitionNodeId',
+          message: '审批节点缺少配置',
+        },
+        {
+          rule: 'approval.assignee_missing',
+          severity: 'error',
+          step: 'flow',
+          node_id: 'start',
+          message: '审批人缺失',
+        },
+        {
+          rule: 'condition.possibly_overlap',
+          severity: 'warning',
+          step: 'flow',
+          node_id: 'approval_1',
+          message: '条件区间可能重叠',
+        },
+      ],
+      counts: { error: 2, warning: 1, suggestion: 0 },
+    })
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '检查' }))
+    expect(await screen.findByText('审批节点缺少配置')).toBeTruthy()
+    expect(screen.getByText('审批人缺失')).toBeTruthy()
+    expect(screen.getByText('条件区间可能重叠')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /审批节点缺少配置/ }))
+
+    expect(await screen.findByText('审批人配置')).toBeTruthy()
+    expect(validateFlowDesign).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        client_revision: expect.any(Number),
+        form_json: expect.any(Object),
+        flow_json: expect.any(Array),
+      }),
+    )
+  })
+
+  it('点击缺少审批人的检查问题会滚动并聚焦审批人配置区', async () => {
+    vi.mocked(validateFlowDesign).mockResolvedValue({
+      valid: false,
+      issues: [{
+        rule: 'approval.assignee_missing',
+        severity: 'error',
+        step: 'flow',
+        node_id: 'approval_1',
+        path: 'flow_json[1].nodeProperty.assigneeList',
+        message: '审批节点 approval_1 未配置审批人',
+      }],
+      counts: { error: 1, warning: 0, suggestion: 0 },
+    })
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '检查' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /未配置审批人/ }),
+    )
+    await waitFor(() => {
+      const target = document.querySelector<HTMLElement>(
+        '[data-flow-reference-section="approver"].is-reference-focus',
+      )
+      expect(target).toBeTruthy()
+      expect(target?.contains(document.activeElement)).toBe(true)
+    })
+  })
+
+  it('点击表单检查问题会切回表单步骤并聚焦具体字段', async () => {
+    vi.mocked(validateFlowDesign).mockResolvedValue({
+      valid: false,
+      issues: [
+        {
+          rule: 'form.field_invalid',
+          severity: 'error',
+          step: 'form',
+          field: 'reason',
+          path: 'form_json.rule.reason',
+          message: '事由字段配置不合法',
+        },
+      ],
+      counts: { error: 1, warning: 0, suggestion: 0 },
+    })
+    renderPage()
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '检查' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /事由字段配置不合法/ }),
+    )
+
+    await waitFor(() => {
+      const target = document.querySelector<HTMLElement>(
+        '[data-form-field="reason"]',
+      )
+      expect(target?.classList.contains('is-focus-target')).toBe(true)
+      expect(document.activeElement).toBe(target)
+    })
+  })
+
+  it('已发布流程保存共享草稿并在预演确认后使用同一修订发布', async () => {
+    const live = makeDetail({ status: 1 })
+    const draft = {
+      flow_id: 1, base_version_id: 35, source_version_id: 35, revision: 3,
+      update_uid: 1, update_time: live.definition.update_time,
+      design: { ...live.definition, name: '新版费用报销' },
+    }
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(live)
+    vi.mocked(openFlowDraft).mockResolvedValue(draft)
+    vi.mocked(saveFlowDraft).mockResolvedValue({ ...draft, revision: 4 })
+    const plan = {
+      revision: 4, base_version_id: 35, running: 2, fingerprint: 'preview',
+      additions: [], retained: ['memo'], blockers: [], changes: [], consumers: [], permission_expansions: [],
+      validation: { valid: true, issues: [], counts: { error: 0, warning: 0, suggestion: 0 } },
+    }
+    vi.mocked(previewFlowDraft).mockResolvedValue(plan)
+    vi.mocked(publishFlowDraft).mockResolvedValue({ version: 2, version_id: 37 })
+    renderPage()
+    fireEvent.click(await screen.findByText('编辑新草稿'))
+    await screen.findByText(/共享草稿 r3/)
+    fireEvent.click(await screen.findByRole('button', { name: /保\s*存$/ }))
+    await screen.findByText(/共享草稿 r4/)
+    expect(saveFlowDraft).toHaveBeenCalledWith(draft, expect.objectContaining({ name: '新版费用报销' }), true)
+    expect(saveFlowDesign).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('发布预演'))
+    await screen.findByText(/2 个在途实例/)
+    expect(publishFlowDraft).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('确认发布新版本'))
+    await waitFor(() => expect(publishFlowDraft).toHaveBeenCalledWith(1, plan, expect.any(String)))
+    expect(offlineFlowDefinition).not.toHaveBeenCalled()
   })
 
   it('已发布流程保持只读且不触发保存与发布请求', async () => {
@@ -964,7 +1645,7 @@ describe('流程设计器 /admin/flows/:id', () => {
       name: '恢复此版本',
     })) as HTMLButtonElement
     expect(restoreButton.disabled).toBe(true)
-    expect(screen.getByText('流程已发布，当前只能查看历史版本；下架后可恢复。')).toBeTruthy()
+    expect(screen.getByText('流程已发布，请先编辑新草稿，再从历史版本恢复。')).toBeTruthy()
   })
 
   it('普通单在流程设定步骤提示不支持流程设定', async () => {
@@ -975,5 +1656,71 @@ describe('流程设计器 /admin/flows/:id', () => {
     fireEvent.click(screen.getByRole('button', { name: /流程设定/ }))
     expect(await screen.findByText('普通单不支持流程设定')).toBeTruthy()
     expect(document.querySelector('.flow-designer-shell')).toBeNull()
+  })
+
+  it.each(['发布流程', '保存并退出'])('%s 保存期间继续编辑时保留新修改并取消后续操作', async (action) => {
+    let finish!: () => void
+    vi.mocked(saveFlowDesign).mockImplementationOnce((_id, payload) =>
+      new Promise((resolve) => { finish = () => resolve(mergeSavedDetail(makeDetail(), payload)) }),
+    )
+    renderPage()
+    await screen.findByText('费用报销单')
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    await waitFor(() => expect(saveFlowDesign).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: '添加单行文字' }))
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    finish()
+    expect(await screen.findByText('保存期间有新修改，请再次保存')).toBeTruthy()
+    expect(saveFlowDesign).toHaveBeenCalledTimes(1)
+    expect(publishFlowDefinition).not.toHaveBeenCalled()
+    expect(screen.getByText('共 3 个字段')).toBeTruthy()
+    expect(screen.getByText('有未保存修改')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByText('共 2 个字段')).toBeTruthy()
+    expect(screen.queryByText('有未保存修改')).toBeNull()
+  })
+
+  it('不同属性快速编辑分别撤销，连续输入同一标题只撤销一次', async () => {
+    renderPage()
+    await screen.findByText('费用报销单')
+    fireEvent.click(screen.getByRole('button', { name: '添加单行文字' }))
+    const title = screen.getByDisplayValue('单行文字')
+    fireEvent.change(title, { target: { value: '备注' } })
+    fireEvent.change(title, { target: { value: '备注说明' } })
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByDisplayValue('单行文字')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByText('共 2 个字段')).toBeTruthy()
+    expect(screen.queryByText('有未保存修改')).toBeNull()
+  })
+
+  it('表单步骤按删除键不会删除隐藏的节点', async () => {
+    renderPage()
+    await screen.findByText('费用报销单')
+    fireEvent.keyDown(window, { key: 'Delete' })
+    expect(screen.queryByText('有未保存修改')).toBeNull()
+  })
+
+  it('实体引用 URL 定位到节点语义属性并聚焦对应配置', async () => {
+    const detail = makeDetail()
+    const approval = detail.definition.flow_json?.find((node) => node.nodeId === 'approval_1')
+    if (approval) {
+      approval.nodeProperty = {
+        ...approval.nodeProperty,
+        formDeptFieldId: 'amount',
+      }
+    }
+    vi.mocked(fetchFlowDefinitionDetail).mockResolvedValue(detail)
+    renderPage(
+      '/admin/flows/1?step=2&node=approval_1&field=amount&property=flow_json%5B2%5D.nodeProperty.formDeptFieldId',
+    )
+    expect(await screen.findByText('费用报销单')).toBeTruthy()
+    const section = document.querySelector<HTMLElement>(
+      '[data-flow-reference-section="approver"]',
+    )
+    expect(section).toBeTruthy()
+    await waitFor(() => {
+      expect(section?.contains(document.activeElement)).toBe(true)
+    })
   })
 })

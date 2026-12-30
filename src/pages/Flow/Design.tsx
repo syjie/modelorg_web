@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   App,
   Button,
@@ -15,29 +15,56 @@ import {
 
 import type { EntityFieldOption, EntityListItem } from '../../api/entity'
 import { fetchEntities } from '../../api/entity'
+import type { DesignCheckResult, DesignIssue } from '../../api/design'
 import { ApiError } from '../../api/http'
 import type { DeptOption, RoleDTO, UserOption } from '../../api/system'
 import { fetchDepts, fetchRoles, fetchUsers } from '../../api/system'
 import type {
   FlowDefinitionDetailDTO,
+  FlowDraft,
+  FlowReleasePlan,
   FlowDesignVersionDTO,
+  FlowSimulationResult,
   SaveFlowDesignPayload,
 } from '../../api/workflow'
 import {
   fetchFlowDefinitionDetail,
+  getFlowDraft,
+  openFlowDraft,
+  previewFlowDraft,
+  publishFlowDraft,
+  restoreFlowDraft,
+  saveFlowDraft,
   offlineFlowDefinition,
   publishFlowDefinition,
   rollbackFlowDefinitionVersion,
   saveFlowDesign,
+  validateFlowDesign,
 } from '../../api/workflow'
+import DesignIssuePanel from '../../components/design/DesignIssuePanel'
 import Icon, { isIconName, type IconName } from '../../components/icons'
+import { useUndoRedo } from '../../hooks/useUndoRedo'
+import {
+  clearDesignBackups,
+  downloadDesignBackup,
+  serializeDesignBackup,
+} from '../../utils/process/designBackup'
+import { useAuthStore } from '../../store/auth'
+import TemplateLibrary from './components/TemplateLibrary'
 import type { FillConfig, ProcessFormJson, ProcessFormRule } from '../../types/process'
 import { defaultFillConfig, normalizeFillConfig } from '../../types/process'
 import { errorMessage } from '../../utils/error'
+import { hasVisibleDesignOverlay } from '../../utils/designOverlay'
+import {
+  initialDesignIssueFilters,
+  markDesignIssuesStale,
+  mergeDesignIssueResults,
+} from '../../utils/designIssues'
 import { normalizeDefaultSource, normalizeTextFormat } from '../../utils/fieldConfig'
 import { FLOW_DEFINITION_STATUS_META } from '../../utils/flowStatus'
 import {
   createFormRule,
+  inspectFormJson,
   normalizeFormJson,
   resolveRuleFieldType,
   setRuleDefaultValueSource,
@@ -46,21 +73,124 @@ import {
   validateFormJson,
   type FormFieldType,
 } from '../../utils/process/formJson'
-import type { FlowGraphNode } from '../../utils/process/flowDesign'
+import type {
+  FlowFieldReferenceProperty,
+  FlowGraphNode,
+  FlowReferenceFocus,
+} from '../../utils/process/flowDesign'
 import {
+  duplicateFlowNode,
+  getFlowReferenceProperty,
   getOperatorsForFieldType,
+  inspectFillConfig,
   normalizeFlowJson,
-  reconcileNodeFieldPermissions,
   removeFieldFromFlowNodes,
   renameFieldInFlowNodes,
   toProcessFlowJson,
   validateFillConfig,
   validateFlowNodes,
 } from '../../utils/process/flowDesign'
+import {
+  simulationEdgeStates,
+  simulationNodeStates,
+} from '../../utils/process/flowSimulation'
 import FillDesigner from './components/fill/FillDesigner'
 import FlowDesigner from './components/FlowDesigner'
+import FlowSimulationDrawer from './components/FlowSimulationDrawer'
 import FormDesigner from './components/FormDesigner'
+import PermissionMatrixDrawer from './components/PermissionMatrixDrawer'
 import VersionHistoryDrawer from './components/VersionHistoryDrawer'
+import { FlowReleaseSummary } from './components/FlowDesignChanges'
+import FormPreviewDrawer from './components/FormPreviewDrawer'
+
+function formForDesignSave(form: ProcessFormJson): ProcessFormJson {
+  const normalized = normalizeFormJson(form)
+  const clean = (rules: ProcessFormRule[]) => {
+    for (const rule of rules) {
+      const config = rule.props?.subtable_config
+      if (config && typeof config === 'object' && !Array.isArray(config)) {
+        const copy: Record<string, unknown> = { ...config }
+        delete copy.columns_restricted
+        rule.props = { ...rule.props, subtable_config: copy }
+      }
+      if (rule.children) clean(rule.children)
+    }
+  }
+  clean(normalized.rule)
+  return normalized
+}
+
+export function collectLocalFlowIssues(
+  form: ProcessFormJson,
+  fill: FillConfig,
+  flowType: number,
+  nodes: FlowGraphNode[],
+  sourceEntityId?: number,
+  currentFlowId?: number,
+): DesignIssue[] {
+  const normalizedForm = formForDesignSave(form)
+  const normalizedFill = normalizeFillConfig(fill)
+  const issues: DesignIssue[] = []
+  inspectFormJson(normalizedForm).forEach((finding) => {
+    issues.push({
+      rule: 'local.form.invalid',
+      severity: 'error',
+      step: 'form',
+      field: finding.field,
+      path: finding.path,
+      message: finding.message,
+    })
+  })
+  inspectFillConfig(normalizedFill).forEach((finding) => {
+    issues.push({
+      rule: 'local.fill.invalid',
+      severity: 'error',
+      step: 'fill',
+      path: finding.path,
+      message: finding.message,
+    })
+  })
+  if (flowType === 2) {
+    validateFlowNodes(nodes, normalizedForm, 'save', {
+      sourceEntityId,
+      currentFlowId,
+    }).forEach((message, index) => {
+      const nodeIndex = nodes.findIndex(
+        (node) =>
+          message.includes(`「${node.nodeName}」`) ||
+          message.includes(`「${node.nodeId}」`),
+      )
+      const node = nodeIndex >= 0 ? nodes[nodeIndex] : undefined
+      const field = message.match(/字段(?:「|“)([^」”]+)[」”]/)?.[1]
+      let property = 'nodeProperty'
+      if (message.includes('字段权限') || message.includes('权限必须为')) {
+        property = 'nodeProperty.fieldPrems'
+      } else if (message.includes('条件')) {
+        property = 'nodeProperty.groupConditions'
+      } else if (message.includes('处理人') || message.includes('人员字段')) {
+        property = 'nodeProperty.assignee'
+      } else if (message.includes('数据更新')) {
+        property = 'nodeProperty.updateConfig'
+      } else if (message.includes('必填字段')) {
+        property = 'nodeProperty.requiredFields'
+      } else if (message.includes('超时') || message.includes('逾期')) {
+        property = 'nodeProperty.timeout'
+      }
+      issues.push({
+        rule: 'local.flow.invalid',
+        severity: 'error',
+        step: 'flow',
+        field,
+        node_id: node?.nodeId,
+        path: node
+          ? `flow_json[${nodeIndex}].${property}`
+          : `flow_json.local[${index}]`,
+        message,
+      })
+    })
+  }
+  return issues
+}
 
 const DESIGN_STEPS = [
   { key: 'form', label: '表单设计' },
@@ -222,6 +352,34 @@ interface ApplyDetailOptions {
   }
 }
 
+interface DesignUndoSnapshot {
+  formJson: ProcessFormJson
+  fillJson: FillConfig
+  nodes: FlowGraphNode[]
+  name: string
+  icon: string
+  description: string
+  groupId: number
+  flowType: 1 | 2
+  bgColor: string
+}
+
+interface LocalDesignBackup {
+  savedAt: string
+  draftRevision?: number
+  baselineVersion: number
+  design: DesignUndoSnapshot
+}
+
+const removeLocalDesignBackup = (key: string) => {
+  if (!key) return
+  try {
+    window.localStorage.removeItem(key)
+  } catch (error) {
+    console.warn('清理本地设计副本失败', error)
+  }
+}
+
 const cleanupFlowRefsForFieldType = (
   nodes: FlowGraphNode[],
   field: string,
@@ -245,7 +403,7 @@ const cleanupFlowRefsForFieldType = (
         }),
       }))
     }
-    if (node.type === 'approval') {
+    if (node.type === 'approval' || node.type === 'handle') {
       if (prop.formDeptFieldId === field && nextType !== 'department') {
         prop.formDeptFieldId = ''
       }
@@ -279,9 +437,18 @@ export default function FlowDesign() {
   const { id } = useParams()
   const flowId = Number(id)
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { message, modal } = App.useApp()
+  const currentUserId = useAuthStore((state) => state.user?.uid || 0)
 
   const [detail, setDetail] = useState<FlowDefinitionDetailDTO | null>(null)
+  const [draft, setDraft] = useState<FlowDraft | null>(null)
+  const [draftConflict, setDraftConflict] = useState(false)
+  const [release, setRelease] = useState<{ plan: FlowReleasePlan; requestId: string }>()
+  const draftSaving = useRef(false)
+  const computedFields = useMemo(() => new Set((detail?.fields ?? [])
+    .filter((field) => field.formula_json?.expression || field.formula_json?.redacted)
+    .map((field) => field.field)), [detail?.fields])
   const [formJson, setFormJson] = useState<ProcessFormJson>(() => normalizeFormJson(null))
   const [fillJson, setFillJson] = useState<FillConfig>(() => defaultFillConfig())
   const [nodes, setNodes] = useState<FlowGraphNode[]>([])
@@ -295,19 +462,114 @@ export default function FlowDesign() {
   const [activeStep, setActiveStep] = useState(0)
   const [dirty, setDirty] = useState(false)
   const [users, setUsers] = useState<UserOption[]>([])
+  const [usersLoadError, setUsersLoadError] = useState('')
   const [depts, setDepts] = useState<DeptOption[]>([])
   const [roles, setRoles] = useState<RoleDTO[]>([])
   const [entities, setEntities] = useState<EntityListItem[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [committing, setCommitting] = useState(false)
   const [saving, setSaving] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [offlining, setOfflining] = useState(false)
   const [basicModalOpen, setBasicModalOpen] = useState(false)
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false)
+  const [matrixTarget, setMatrixTarget] = useState<{ nodeId: string; field: string }>()
+  const [referenceFocus, setReferenceFocus] = useState<FlowReferenceFocus>()
+  const appliedLocation = useRef('')
+  const [permissionMatrixOpen, setPermissionMatrixOpen] = useState(false)
+  const [simulationOpen, setSimulationOpen] = useState(false)
+  const [simulationResult, setSimulationResult] = useState<FlowSimulationResult | null>(null)
+  const [checkOpen, setCheckOpen] = useState(false)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [issues, setIssues] = useState<DesignIssue[]>([])
+  const [issueFilters, setIssueFilters] = useState(initialDesignIssueFilters)
+  const [issueFocusPath, setIssueFocusPath] = useState<string>()
+  const [editRevision, setEditRevision] = useState(0)
+  const [checkedRevision, setCheckedRevision] = useState<number>()
   const [errorNodeIds, setErrorNodeIds] = useState<string[]>([])
+  const [historyResetKey, setHistoryResetKey] = useState(0)
+  const copiedNodeRef = useRef<FlowGraphNode | null>(null)
+  useEffect(() => { copiedNodeRef.current = null }, [flowId])
+  const writtenBackup = useRef<{ key: string; raw: string } | null>(null)
+  const backupCheckedRef = useRef('')
+  const checkSequenceRef = useRef(0)
+  const savedDesignBaselineRef = useRef<DesignUndoSnapshot | null>(null)
 
   const invalidId = !Number.isInteger(flowId) || flowId <= 0
+
+  const designSnapshot = useMemo<DesignUndoSnapshot>(
+    () => ({
+      formJson,
+      fillJson,
+      nodes,
+      name,
+      icon,
+      description,
+      groupId,
+      flowType,
+      bgColor,
+    }),
+    [bgColor, description, fillJson, flowType, formJson, groupId, icon, name, nodes],
+  )
+  const designSnapshotRef = useRef(designSnapshot)
+  designSnapshotRef.current = designSnapshot
+  const simulatedNodeStates = useMemo(
+    () => simulationNodeStates(simulationResult),
+    [simulationResult],
+  )
+  const simulatedEdgeStates = useMemo(
+    () => simulationEdgeStates(simulationResult),
+    [simulationResult],
+  )
+  useEffect(() => {
+    setEditRevision((revision) => revision + 1)
+    setIssues((current) => markDesignIssuesStale(current))
+  }, [designSnapshot])
+  useEffect(() => {
+    if (!detail) return
+    const timer = window.setTimeout(() => {
+      const localIssues = collectLocalFlowIssues(
+        formJson,
+        fillJson,
+        flowType,
+        nodes,
+        detail.definition.entity_id,
+        detail.definition.id,
+      )
+      setIssues((current) =>
+        mergeDesignIssueResults(current, localIssues, {
+          ownsRule: (rule) => rule.startsWith('local.'),
+        }),
+      )
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [detail, designSnapshot, fillJson, flowType, formJson, nodes])
+  useEffect(() => {
+    setSimulationResult(null)
+  }, [designSnapshot])
+  const restoreDesignSnapshot = useCallback((snapshot: DesignUndoSnapshot) => {
+    setFormJson(snapshot.formJson)
+    setFillJson(snapshot.fillJson)
+    setNodes(snapshot.nodes)
+    setName(snapshot.name)
+    setIcon(snapshot.icon)
+    setDescription(snapshot.description)
+    setGroupId(snapshot.groupId)
+    setFlowType(snapshot.flowType)
+    setBgColor(snapshot.bgColor)
+    setSelectedNodeId((current) =>
+      current && snapshot.nodes.some((node) => node.nodeId === current)
+        ? current
+        : snapshot.nodes[0]?.nodeId || null,
+    )
+    setErrorNodeIds([])
+    setDirty(JSON.stringify(snapshot) !== JSON.stringify(savedDesignBaselineRef.current))
+  }, [])
+  const designHistory = useUndoRedo(designSnapshot, restoreDesignSnapshot, {
+    resetKey: `${flowId}:${historyResetKey}`,
+  })
 
   const applyDetail = useCallback(
     (result: FlowDefinitionDetailDTO, options: ApplyDetailOptions = {}) => {
@@ -339,7 +601,7 @@ export default function FlowDesign() {
           : initial
             ? normalizeFlowJson(undefined, result.nodes)
             : fallback?.nodes ?? normalizeFlowJson(undefined, undefined)
-      const nextNodes = reconcileNodeFieldPermissions(baseNodes, nextForm)
+      const nextNodes = baseNodes
 
       setDetail(result)
       setFormJson(nextForm)
@@ -360,15 +622,41 @@ export default function FlowDesign() {
           return preferred
         }
         return (
-          nextNodes.find((node) => node.type === 'approval')?.nodeId ??
+          nextNodes.find(
+            (node) => node.type === 'approval' || node.type === 'handle',
+          )?.nodeId ??
           nextNodes[0]?.nodeId ??
           null
         )
       })
+      savedDesignBaselineRef.current = {
+        formJson: nextForm,
+        fillJson: nextFill,
+        nodes: nextNodes,
+        name: definition.name || fallback?.name || '',
+        icon: definition.icon || fallback?.icon || 'account_tree',
+        description: definition.description ?? definition.desc ?? fallback?.description ?? '',
+        groupId: Number(definition.group_id ?? fallback?.groupId ?? 0) || 0,
+        flowType:
+          definition.type === 1 ? 1 : definition.type === 2 ? 2 : fallback?.flowType ?? 2,
+        bgColor: definition.bg_color || fallback?.bgColor || '#1677ff',
+      }
       setDirty(false)
+      setHistoryResetKey((key) => key + 1)
     },
     [],
   )
+
+  const applyDraft = useCallback((live: FlowDefinitionDetailDTO, next: FlowDraft) => {
+    const { form_json, fill_json, flow_json, ...basic } = next.design
+    setDraft(next)
+    setDraftConflict(false)
+    setRelease(undefined)
+    applyDetail({
+      ...live, form_json, fill_json, flow_json,
+      definition: { ...live.definition, ...basic, form_json, fill_json, flow_json },
+    })
+  }, [applyDetail])
 
   const loadDetail = useCallback(
     async (showSpinner = true, preserveNodeId?: string | null, initial = false) => {
@@ -383,6 +671,15 @@ export default function FlowDesign() {
       }
       try {
         const result = await fetchFlowDefinitionDetail(flowId)
+        const pending = result.definition.status === 2 && result.definition.published_version_id
+          ? await getFlowDraft(flowId) : null
+        if (pending) {
+          applyDraft(result, pending)
+          return
+        }
+        setDraft(null)
+        setDraftConflict(false)
+        setRelease(undefined)
         applyDetail(result, { initial, preserveNodeId })
       } catch (error) {
         if (showSpinner) {
@@ -396,17 +693,27 @@ export default function FlowDesign() {
         }
       }
     },
-    [applyDetail, flowId, invalidId, message],
+    [applyDetail, applyDraft, flowId, invalidId, message],
   )
 
   useEffect(() => {
+    clearDesignBackups()
     void loadDetail(true, undefined, true)
   }, [flowId, loadDetail])
 
+  const loadUsers = useCallback(async () => {
+    setUsersLoadError('')
+    try {
+      const result = await fetchUsers()
+      setUsers(result.list)
+    } catch (error) {
+      setUsers([])
+      setUsersLoadError(errorMessage(error, '加载预览身份失败'))
+    }
+  }, [])
+
   useEffect(() => {
-    fetchUsers()
-      .then((result) => setUsers(result.list))
-      .catch(() => setUsers([]))
+    void loadUsers()
     fetchDepts()
       .then(setDepts)
       .catch(() => setDepts([]))
@@ -416,17 +723,141 @@ export default function FlowDesign() {
     fetchEntities({ page: 1, limit: 500, status: 1 })
       .then((result) => setEntities(result.list))
       .catch(() => setEntities([]))
-  }, [])
+  }, [loadUsers])
 
-  const readOnly = detail?.definition.status === 1
+  const readOnly = committing || (detail?.definition.status === 1 && !draft)
   const iconName: IconName = isIconName(icon) ? icon : 'account_tree'
   const statusMeta = detail
     ? FLOW_DEFINITION_STATUS_META[detail.definition.status] || FLOW_DEFINITION_STATUS_META[0]
     : FLOW_DEFINITION_STATUS_META[0]
+  const localBackupKey =
+    detail && !invalidId
+      ? `modelorg:flow-design:${currentUserId}:${flowId}${draft ? ':shared' : ''}`
+      : ''
+
+  useEffect(() => {
+    if (!detail || detail.definition.id !== flowId) return
+    const location = flowId + '?' + searchParams.toString()
+    if (appliedLocation.current === location) return
+    appliedLocation.current = location
+    if (!searchParams.has('node') && !searchParams.has('step')) return
+    const nodeId = searchParams.get('node')
+    const step = Number(searchParams.get('step'))
+    if (step === 0 || step === 1 || step === 2) {
+      setActiveStep(step)
+      setIssueFocusPath(
+        step === 1 ? searchParams.get('property') || 'fill_json' : undefined,
+      )
+    }
+    if (nodeId && nodes.some((node) => node.nodeId === nodeId)) {
+      setSelectedNodeId(nodeId)
+      setActiveStep(2)
+      const property = searchParams.get('property') || ''
+      if (property.includes('fieldPrems')) {
+        setMatrixTarget({ nodeId, field: searchParams.get('field') || '' })
+        setPermissionMatrixOpen(true)
+      } else {
+        setReferenceFocus({
+          nodeId,
+          path: property,
+          property: getFlowReferenceProperty(property),
+          nonce: Date.now(),
+        })
+      }
+    }
+  }, [detail, flowId, nodes, searchParams])
+
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  useEffect(() => {
+    if (!detail || readOnly || !localBackupKey) return
+    if (!dirty) {
+      const previous = writtenBackup.current
+      if (previous?.key === localBackupKey) {
+        try {
+          if (window.localStorage.getItem(previous.key) === previous.raw) removeLocalDesignBackup(previous.key)
+        } catch {
+          message.warning('无法清除已撤销的设计副本，请检查浏览器存储设置')
+        }
+        writtenBackup.current = null
+      }
+      return
+    }
+    const timer = window.setTimeout(() => {
+      const backup: LocalDesignBackup = {
+        savedAt: new Date().toISOString(),
+        draftRevision: draft?.revision,
+        baselineVersion: detail.definition.version,
+        design: designSnapshot,
+      }
+      try {
+        const raw = serializeDesignBackup(backup)
+        window.localStorage.setItem(localBackupKey, raw)
+        writtenBackup.current = { key: localBackupKey, raw }
+      } catch {
+        message.warning('浏览器本地存储不可用，刷新后无法恢复未保存修改')
+      }
+    }, 2000)
+    return () => window.clearTimeout(timer)
+  }, [designSnapshot, detail, dirty, draft, localBackupKey, message, readOnly])
+
+  useEffect(() => {
+    if (!detail || readOnly || !localBackupKey) return
+    const checkKey = `${localBackupKey}:${detail.definition.update_time}:${draft?.revision ?? 'live'}`
+    if (dirty || backupCheckedRef.current === checkKey) return
+    backupCheckedRef.current = checkKey
+    let parsed: LocalDesignBackup
+    try {
+      const raw = window.localStorage.getItem(localBackupKey)
+      if (!raw) return
+      parsed = JSON.parse(raw) as LocalDesignBackup
+    } catch {
+      message.warning('无法读取设计恢复副本，请检查浏览器存储设置')
+      return
+    }
+    if (!parsed?.design) return
+    const stale = parsed.baselineVersion !== detail.definition.version || parsed.draftRevision !== draft?.revision
+    modal.confirm({
+      title: '发现未提交的设计恢复副本',
+      content: <>
+        副本保存于 {new Date(parsed.savedAt).toLocaleString()}，基线版本 v{parsed.baselineVersion}。
+        {stale && '基线已经变化，仅可比较或下载另存。'}
+        <details><summary>查看差异</summary>
+          {Object.entries(parsed.design).map(([key, value]) => {
+            const latest: unknown = Reflect.get(designSnapshotRef.current, key)
+            return JSON.stringify(value) === JSON.stringify(latest) ? null : (
+              <pre key={key} style={{ maxHeight: 260, overflow: 'auto' }}>{JSON.stringify({ key, 本地: value, 当前: latest }, null, 2)}</pre>
+            )
+          })}
+        </details>
+      </>,
+      okText: stale ? '下载副本' : '恢复副本',
+      cancelText: '丢弃副本',
+      onOk: () => {
+        if (stale) {
+          downloadDesignBackup(
+            `flow-${flowId}-v${parsed.baselineVersion}-${parsed.savedAt.replace(/[:.]/g, '-')}.json`,
+            parsed,
+          )
+          return
+        }
+        restoreDesignSnapshot(parsed.design)
+        setActiveStep(0)
+      },
+      onCancel: () => removeLocalDesignBackup(localBackupKey),
+    })
+  }, [detail, dirty, draft, localBackupKey, message, modal, readOnly, restoreDesignSnapshot])
 
   const handleFormChange = (nextForm: ProcessFormJson) => {
     setFormJson(nextForm)
-    setNodes((prev) => reconcileNodeFieldPermissions(prev, nextForm))
     setDirty(true)
   }
 
@@ -450,7 +881,8 @@ export default function FlowDesign() {
     setDirty(true)
   }
 
-  const handleNodesChange = (nextNodes: FlowGraphNode[]) => {
+  const handleNodesChange = (nextNodes: FlowGraphNode[], coalesceKey?: string) => {
+    designHistory.coalesceNext(coalesceKey ?? null)
     setNodes(nextNodes)
     setDirty(true)
     setErrorNodeIds([])
@@ -460,17 +892,241 @@ export default function FlowDesign() {
   }
 
   const handleStepChange = (step: number) => {
-    if (step === 2) {
-      setNodes((prev) => reconcileNodeFieldPermissions(prev, formJson))
-    }
     setActiveStep(step)
+  }
+
+  const buildDesignPayload = (): SaveFlowDesignPayload => {
+    const normalizedForm = formForDesignSave(formJson)
+    const normalizedFill = normalizeFillConfig(fillJson)
+    return {
+      name: name.trim() || detail?.definition.name || '未命名流程',
+      icon: icon || 'account_tree',
+      description,
+      group_id: groupId,
+      type: flowType,
+      bg_color: bgColor || '#1677ff',
+      form_json: normalizedForm,
+      fill_json: normalizedFill,
+      flow_json: flowType === 2 ? toProcessFlowJson(nodes, normalizedForm) : [],
+    }
+  }
+
+  const editDraft = async () => {
+    if (!detail) return
+    setSaving(true)
+    try {
+      applyDraft(detail, await openFlowDraft(flowId))
+    } catch (error) {
+      message.error(errorMessage(error, '打开共享草稿失败'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const persistDraft = async (milestone: boolean) => {
+    if (!draft || draftSaving.current || draftConflict) return null
+    draftSaving.current = true
+    setSaving(true)
+    const snapshot = designSnapshotRef.current
+    try {
+      const next = await saveFlowDraft(draft, buildDesignPayload(), milestone)
+      setDraft(next)
+      savedDesignBaselineRef.current = snapshot
+      if (snapshot !== designSnapshotRef.current) {
+        setDirty(true)
+        if (milestone) message.warning('保存期间有新修改，请再次保存')
+        return null
+      }
+      setDirty(false)
+      removeLocalDesignBackup(localBackupKey)
+      if (milestone) message.success('草稿已保存并记录版本')
+      return next
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 409) setDraftConflict(true)
+      message.error(errorMessage(error, '共享草稿保存失败'))
+      return null
+    } finally {
+      draftSaving.current = false
+      setSaving(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!draft || !dirty || saving || publishing || draftConflict || release) return
+    const timer = window.setTimeout(() => void persistDraft(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [draft, dirty, saving, publishing, designSnapshot, draftConflict, release])
+
+  const inspectConflict = async () => {
+    if (!detail || !draft) return
+    try {
+      const latest = await getFlowDraft(flowId)
+      const live = await fetchFlowDefinitionDetail(flowId)
+      const remote = latest?.design ?? live
+      const local = buildDesignPayload()
+      modal.confirm({
+        title: latest ? `草稿 r${latest.revision} · 用户 ${latest.update_uid} · ${new Date(latest.update_time).toLocaleString()}` : '共享草稿已发布',
+        width: 820,
+        content: (
+          <div style={{ maxHeight: '55vh', overflow: 'auto' }}>
+            <p>请复制需要保留的本地改动，重新加载后手工合并。</p>
+            {Object.entries(local).map(([key, value]) => {
+              const other: unknown = Reflect.get(remote, key)
+              if (JSON.stringify(value) === JSON.stringify(other)) return null
+              return <details key={key}><summary>{key}</summary>
+                <pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify({ 本地: value, 最新: other }, null, 2)}</pre>
+              </details>
+            })}
+          </div>
+        ),
+        okText: '重新加载最新设计',
+        cancelText: '保留本地副本',
+        onOk: () => {
+          removeLocalDesignBackup(localBackupKey)
+          if (latest) applyDraft(live, latest)
+          else {
+            setDraft(null)
+            setDraftConflict(false)
+            applyDetail(live)
+          }
+        },
+      })
+    } catch (error) {
+      message.error(errorMessage(error, '获取最新修订失败'))
+    }
+  }
+
+  const prepareRelease = async () => {
+    if (!draft || draftConflict || draftSaving.current) return
+    setPublishing(true)
+    try {
+      const current = dirty ? await persistDraft(false) : draft
+      if (!current) return
+      const snapshot = designSnapshotRef.current
+      const plan = await previewFlowDraft(current)
+      if (snapshot !== designSnapshotRef.current) {
+        message.warning('设计已修改，请重新预演')
+        return
+      }
+      setRelease({ plan, requestId: crypto.randomUUID() })
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 409) setDraftConflict(true)
+      message.error(errorMessage(error, '发布预演失败'))
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  const confirmRelease = async () => {
+    if (!release || !draft || dirty || draft.revision !== release.plan.revision) return
+    setPublishing(true)
+    try {
+      const result = await publishFlowDraft(flowId, release.plan, release.requestId)
+      message.success(`已发布 v${result.version}`)
+      setRelease(undefined)
+      setDraft(null)
+      await loadDetail(true, selectedNodeId)
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 409) setRelease(undefined)
+      message.error(errorMessage(error, '发布失败，线上版本未切换'))
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  const runServerCheck = async (): Promise<DesignCheckResult | null> => {
+    if (!detail) return null
+    const sequence = ++checkSequenceRef.current
+    const revision = editRevision
+    setChecking(true)
+    try {
+      const result = await validateFlowDesign(flowId, {
+        ...buildDesignPayload(),
+        client_revision: revision,
+      })
+      if (sequence !== checkSequenceRef.current) return null
+      setIssues((current) =>
+        mergeDesignIssueResults(current, result.issues, { complete: true }),
+      )
+      setCheckedRevision(revision)
+      setCheckOpen(true)
+      return result
+    } catch (error) {
+      if (sequence === checkSequenceRef.current) {
+        message.error(errorMessage(error, '流程设计检查失败'))
+      }
+      return null
+    } finally {
+      if (sequence === checkSequenceRef.current) setChecking(false)
+    }
+  }
+
+  const openPreview = async () => {
+    const result = await runServerCheck()
+    if (!result) return
+    if (result.issues.some((issue) => issue.severity === 'error')) {
+      message.warning('请先定位并修复检查中的错误，再进行试填')
+      return
+    }
+    setPreviewOpen(true)
+  }
+
+  const locateIssue = (issue: DesignIssue) => {
+    const next = new URLSearchParams()
+    const targetStep =
+      issue.step === 'fill' ? 1 : issue.step === 'flow' || issue.node_id ? 2 : 0
+    next.set('step', String(targetStep))
+    if (issue.field) next.set('field', issue.field)
+    if (issue.node_id) next.set('node', issue.node_id)
+    if (issue.path) next.set('property', issue.path)
+    if (targetStep === 1) {
+      setActiveStep(1)
+      setIssueFocusPath(issue.path || 'fill_json')
+    } else if (targetStep === 2) {
+      setActiveStep(2)
+      if (issue.node_id) {
+        setSelectedNodeId(issue.node_id)
+        setErrorNodeIds([issue.node_id])
+        if ((issue.path || '').includes('fieldPrems')) {
+          setMatrixTarget({ nodeId: issue.node_id, field: issue.field || '' })
+          setPermissionMatrixOpen(true)
+        } else {
+          setReferenceFocus({
+            nodeId: issue.node_id,
+            path: issue.path || '',
+            property: issue.path ? getFlowReferenceProperty(issue.path) : undefined,
+            nonce: Date.now(),
+          })
+        }
+      }
+    } else {
+      setActiveStep(0)
+      setIssueFocusPath(undefined)
+    }
+    setSearchParams(next, { replace: true })
+    setCheckOpen(false)
+    if (issue.rule.startsWith('preview.')) setPreviewOpen(true)
+  }
+
+  const openSimulation = async () => {
+    const checkResult = await runServerCheck()
+    if (!checkResult) return
+    const blockingIssue = checkResult.issues.find(
+      (issue) => issue.severity === 'error',
+    )
+    if (blockingIssue) {
+      locateIssue(blockingIssue)
+      message.warning(`已定位阻断模拟的设计错误：${blockingIssue.message}`)
+      return
+    }
+    setSimulationOpen(true)
   }
 
   const validateDesignForSave = (): {
     formJson: ProcessFormJson
     fillJson: FillConfig
   } | null => {
-    const normalizedForm = normalizeFormJson(formJson)
+    const normalizedForm = formForDesignSave(formJson)
     const normalizedFill = normalizeFillConfig(fillJson)
     const formErrors = validateFormJson(normalizedForm)
     if (formErrors.length > 0) {
@@ -485,7 +1141,10 @@ export default function FlowDesign() {
       return null
     }
     if (flowType === 2) {
-      const flowErrors = validateFlowNodes(nodes, normalizedForm, 'save')
+      const flowErrors = validateFlowNodes(nodes, normalizedForm, 'save', {
+        sourceEntityId: detail?.definition.entity_id,
+        currentFlowId: detail?.definition.id,
+      })
       if (flowErrors.length > 0) {
         setActiveStep(2)
         message.warning(flowErrors[0])
@@ -496,7 +1155,8 @@ export default function FlowDesign() {
   }
 
   const saveDesignInternal = async (silent = false): Promise<boolean> => {
-    if (!detail) return false
+    if (!detail || saving || committing) return false
+    if (draft) return Boolean(await persistDraft(true))
     if (detail.definition.status === 1) {
       message.warning('流程已发布，请先下架后再编辑')
       return false
@@ -504,6 +1164,8 @@ export default function FlowDesign() {
     const validated = validateDesignForSave()
     if (!validated) return false
 
+    const requestSnapshot = JSON.stringify(designSnapshotRef.current)
+    const backupKey = localBackupKey
     setSaving(true)
     try {
       const payload: SaveFlowDesignPayload = {
@@ -515,23 +1177,51 @@ export default function FlowDesign() {
         bg_color: bgColor || '#1677ff',
         form_json: validated.formJson,
         fill_json: validated.fillJson,
-        flow_json: toProcessFlowJson(nodes, validated.formJson),
+        flow_json:
+          flowType === 2 ? toProcessFlowJson(nodes, validated.formJson) : [],
       }
       const result = await saveFlowDesign(flowId, payload)
-      applyDetail(result, {
-        preserveNodeId: selectedNodeId,
-        fallback: {
+      const currentDesign = designSnapshotRef.current
+      if (JSON.stringify(currentDesign) !== requestSnapshot) {
+        const savedDesign: DesignUndoSnapshot = {
+          formJson: validated.formJson,
+          fillJson: validated.fillJson,
+          nodes,
           name: payload.name || '',
           icon: payload.icon || 'account_tree',
           description: payload.description || '',
           groupId: payload.group_id ?? 0,
           flowType: payload.type === 1 ? 1 : 2,
           bgColor: payload.bg_color || '#1677ff',
-          formJson: validated.formJson,
-          fillJson: validated.fillJson,
-          nodes,
-        },
-      })
+        }
+        savedDesignBaselineRef.current = savedDesign
+        designHistory.seed([savedDesign, currentDesign], 1)
+        setDetail(result)
+        setDirty(true)
+        message.warning('保存期间有新修改，请再次保存')
+        return false
+      } else {
+        applyDetail(result, {
+          preserveNodeId: selectedNodeId,
+          fallback: {
+            name: payload.name || '',
+            icon: payload.icon || 'account_tree',
+            description: payload.description || '',
+            groupId: payload.group_id ?? 0,
+            flowType: payload.type === 1 ? 1 : 2,
+            bgColor: payload.bg_color || '#1677ff',
+            formJson: validated.formJson,
+            fillJson: validated.fillJson,
+            nodes,
+          },
+        })
+      }
+      if (
+        backupKey &&
+        JSON.stringify(designSnapshotRef.current) === requestSnapshot
+      ) {
+        removeLocalDesignBackup(backupKey)
+      }
       if (!silent) {
         message.success('流程设计已保存')
       }
@@ -568,7 +1258,10 @@ export default function FlowDesign() {
     }
     const validated = validateDesignForSave()
     if (!validated) return
-    const flowErrors = validateFlowNodes(nodes, validated.formJson, 'publish')
+    const flowErrors = validateFlowNodes(nodes, validated.formJson, 'publish', {
+      sourceEntityId: detail.definition.entity_id,
+      currentFlowId: detail.definition.id,
+    })
     if (flowErrors.length > 0) {
       setActiveStep(2)
       message.warning(flowErrors[0])
@@ -578,6 +1271,7 @@ export default function FlowDesign() {
     try {
       const saved = await saveDesignInternal(true)
       if (!saved) return
+      setCommitting(true)
       const result = await publishFlowDefinition(flowId)
       message.success(`发布成功 v${result.version}`)
       await loadDetail(false, selectedNodeId, false)
@@ -589,6 +1283,7 @@ export default function FlowDesign() {
       }
       message.error(errorMessage(error, '发布流程失败'))
     } finally {
+      setCommitting(false)
       setPublishing(false)
     }
   }
@@ -609,8 +1304,18 @@ export default function FlowDesign() {
 
   const handleRollbackVersion = async (version: FlowDesignVersionDTO) => {
     if (!detail) return false
+    if (draft && dirty) {
+      message.warning('请先保存当前修改，再恢复历史版本')
+      return false
+    }
     setSaving(true)
     try {
+      if (draft) {
+        applyDraft(detail, await restoreFlowDraft(draft, version.id))
+        setVersionHistoryOpen(false)
+        message.success('已恢复为共享草稿，原草稿已保留在版本历史')
+        return true
+      }
       const result = await rollbackFlowDefinitionVersion(flowId, version.id)
       applyDetail(result, { preserveNodeId: selectedNodeId })
       message.success(`已恢复到版本 v${version.version_no}，并生成新的恢复记录`)
@@ -625,6 +1330,7 @@ export default function FlowDesign() {
 
   const handleBack = () => {
     if (!dirty) {
+      removeLocalDesignBackup(localBackupKey)
       navigate('/admin/flows')
       return
     }
@@ -633,9 +1339,86 @@ export default function FlowDesign() {
       content: '当前有未保存的修改，离开后修改将丢失。',
       okText: '离开',
       cancelText: '继续编辑',
-      onOk: () => navigate('/admin/flows'),
+      onOk: () => {
+        removeLocalDesignBackup(localBackupKey)
+        navigate('/admin/flows')
+      },
     })
   }
+
+  useEffect(() => {
+    if (readOnly) return
+    const insertNode = (source: FlowGraphNode) => {
+      if (source.type === 'start' || source.type === 'end') {
+        message.warning('发起和结束节点不能重复添加')
+        return
+      }
+      const cloned = duplicateFlowNode(source, nodes)
+      handleNodesChange([...nodes, cloned])
+      setSelectedNodeId(cloned.nodeId)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        basicModalOpen ||
+        versionHistoryOpen ||
+        permissionMatrixOpen ||
+        hasVisibleDesignOverlay()
+      ) {
+        return
+      }
+      const target = event.target as HTMLElement | null
+      if (
+        event.isComposing ||
+        (target instanceof HTMLElement &&
+          target.closest('input, textarea, select, [contenteditable="true"]'))
+      ) {
+        return
+      }
+      const modifier = event.metaKey || event.ctrlKey
+      const key = event.key.toLowerCase()
+      if (modifier && key === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) designHistory.redo()
+        else designHistory.undo()
+        return
+      }
+      if (modifier && key === 's') {
+        event.preventDefault()
+        if (!saving && !publishing) void handleSave()
+        return
+      }
+      if (activeStep !== 2 || flowType === 1) return
+      const selectedNode = nodes.find((node) => node.nodeId === selectedNodeId) || null
+      if (modifier && key === 'd' && selectedNode) {
+        event.preventDefault()
+        insertNode(selectedNode)
+        return
+      }
+      if (modifier && key === 'c' && selectedNode) {
+        event.preventDefault()
+        copiedNodeRef.current = JSON.parse(JSON.stringify(selectedNode)) as FlowGraphNode
+        return
+      }
+      if (modifier && key === 'v' && copiedNodeRef.current) {
+        event.preventDefault()
+        insertNode(copiedNodeRef.current)
+        return
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    activeStep,
+    basicModalOpen,
+    designHistory,
+    handleNodesChange,
+    handleSave,
+    nodes,
+    permissionMatrixOpen,
+    readOnly,
+    selectedNodeId,
+    versionHistoryOpen,
+  ])
 
   if (loadError || invalidId) {
     const notFound = /不存在/.test(loadError) || invalidId
@@ -766,6 +1549,51 @@ export default function FlowDesign() {
 
         <div className="flow-header-actions">
           {dirty && <span className="flow-dirty">有未保存修改</span>}
+          <Tooltip title="撤销（Ctrl/Cmd + Z）">
+            <Button
+              icon={<Icon name="undo" size={14} />}
+              disabled={readOnly || !designHistory.canUndo}
+              onClick={() => designHistory.undo()}
+            >
+              撤销
+            </Button>
+          </Tooltip>
+          <Tooltip title="重做（Ctrl/Cmd + Shift + Z）">
+            <Button
+              icon={<Icon name="refresh" size={14} />}
+              disabled={readOnly || !designHistory.canRedo}
+              onClick={() => designHistory.redo()}
+            >
+              重做
+            </Button>
+          </Tooltip>
+          <TemplateLibrary form={formJson} nodes={nodes} uid={currentUserId}
+            roles={roles} users={users} depts={depts} disabled={readOnly || saving || publishing}
+            onForm={handleFormChange} onNodes={handleNodesChange} />
+          <Button
+            disabled={flowType === 1}
+            onClick={() => setPermissionMatrixOpen(true)}
+          >
+            权限矩阵
+          </Button>
+          <Button
+            loading={checking}
+            onClick={() => void runServerCheck()}
+          >
+            检查
+            {issues.filter((issue) => issue.severity === 'error').length > 0
+              ? `(${issues.filter((issue) => issue.severity === 'error').length})`
+              : ''}
+          </Button>
+          <Button
+            disabled={checking}
+            onClick={() => void openPreview()}
+          >
+            预览
+          </Button>
+          <Button loading={checking} onClick={() => void openSimulation()}>
+            模拟
+          </Button>
           <Button
             icon={<Icon name="history" size={14} />}
             disabled={saving || publishing}
@@ -776,18 +1604,23 @@ export default function FlowDesign() {
           <Button disabled={saving || publishing} onClick={handleBack}>
             取消
           </Button>
-          <Button disabled={readOnly} loading={saving} onClick={() => void handleSave()}>
+          <Button disabled={readOnly || publishing} loading={saving} onClick={() => void handleSave()}>
             保存
           </Button>
-          <Button disabled={readOnly} loading={saving} onClick={() => void handleSaveAndExit()}>
+          <Button disabled={readOnly || publishing} loading={saving} onClick={() => void handleSaveAndExit()}>
             保存并退出
           </Button>
-          {detail.definition.status !== 1 && (
-            <Button type="primary" loading={publishing} onClick={() => void handlePublish()}>
+          {draft && (
+            <Button type="primary" loading={publishing} disabled={saving || draftConflict} onClick={() => void prepareRelease()}>
+              发布预演
+            </Button>
+          )}
+          {!draft && detail.definition.status !== 1 && (
+            <Button type="primary" loading={publishing} disabled={saving} onClick={() => void handlePublish()}>
               {detail.definition.status === 2 ? '重新发布' : '发布流程'}
             </Button>
           )}
-          {detail.definition.status === 1 && (
+          {readOnly && !committing && (
             <Popconfirm
               title="确定下架该流程？"
               description="下架后可继续编辑流程设计。"
@@ -801,24 +1634,81 @@ export default function FlowDesign() {
         </div>
       </header>
 
-      {readOnly && (
+      {readOnly && !committing && (
         <div className="flow-readonly-banner">
           <span>
             <Icon name="lock" size={14} />
-            流程已发布，设计内容只读。下架后可继续编辑。
+            流程已发布，设计内容只读。
+            <Button type="primary" size="small" loading={saving} onClick={() => void editDraft()}>编辑新草稿</Button>
+            {detail.definition.form_mode === 'self' && detail.entity?.id && <Button type="link"
+              onClick={() => navigate('/admin/entities/' + detail.entity?.id)}>私有实体联合发布</Button>}
           </span>
         </div>
+      )}
+
+      {draft && (
+        <div className="flow-readonly-banner">
+          {draftConflict ? (
+            <span>共享草稿冲突，已停止自动保存。<Button onClick={() => void inspectConflict()}>对照最新修订</Button></span>
+          ) : (
+            <span>共享草稿 r{draft.revision} · {saving ? '保存中' : dirty ? '待自动保存' : '已保存'} · 线上 v{detail.definition.version} 不受影响</span>
+          )}
+        </div>
+      )}
+      <Modal
+        open={Boolean(release)} title="发布预演 · 草稿与线上差异" width={900}
+        onCancel={() => setRelease(undefined)} onOk={() => void confirmRelease()}
+        confirmLoading={publishing} okText="确认发布新版本" cancelText="返回编辑"
+        okButtonProps={{ disabled: dirty || !release?.plan.validation.valid || Boolean(release?.plan.blockers.length) }}
+      >
+        {release && <FlowReleaseSummary plan={release.plan} />}
+      </Modal>
+
+      {checkOpen && (
+        <DesignIssuePanel
+          title={
+            checkedRevision === editRevision
+              ? '流程设计检查'
+              : '流程设计检查 · 设计已修改，请重新运行'
+          }
+          issues={issues}
+          filters={issueFilters}
+          onFiltersChange={setIssueFilters}
+          onLocate={locateIssue}
+          onClose={() => setCheckOpen(false)}
+        />
       )}
 
       <div className="flow-design-body">
         {activeStep === 0 && (
           <FormDesigner
+            initialField={searchParams.get('step') === '0' ? searchParams.get('field') : null}
             value={formJson}
             onChange={handleFormChange}
             flowName={name}
             disabled={readOnly}
             entities={entities}
             flowNodes={nodes}
+            onLocateReference={(
+              nodeId,
+              path,
+              field,
+              property?: FlowFieldReferenceProperty,
+            ) => {
+              setActiveStep(2)
+              setSelectedNodeId(nodeId)
+              if (path.includes('fieldPrems')) {
+                setMatrixTarget({ nodeId, field })
+                setPermissionMatrixOpen(true)
+                return
+              }
+              setReferenceFocus({
+                nodeId,
+                path,
+                property,
+                nonce: Date.now(),
+              })
+            }}
             onFieldRename={handleFieldRename}
             onFieldRemove={handleFieldRemove}
             onFieldTypeChange={handleFieldTypeChange}
@@ -830,6 +1720,7 @@ export default function FlowDesign() {
             onChange={handleFillChange}
             users={users}
             depts={depts}
+            focusPath={issueFocusPath}
             disabled={readOnly}
           />
         )}
@@ -849,14 +1740,20 @@ export default function FlowDesign() {
             </div>
           ) : (
             <FlowDesigner
+              computedFields={computedFields}
+              currentFlowId={detail.definition.id}
               nodes={nodes}
               formJson={formJson}
               users={users}
               depts={depts}
               roles={roles}
+              entities={entities}
               disabled={readOnly}
               selectedNodeId={selectedNodeId}
               errorNodeIds={errorNodeIds}
+              simulationNodeStates={simulatedNodeStates}
+              simulationEdgeStates={simulatedEdgeStates}
+              referenceFocus={referenceFocus}
               onSelectNode={setSelectedNodeId}
               onChange={handleNodesChange}
             />
@@ -879,11 +1776,64 @@ export default function FlowDesign() {
         }}
       />
       <VersionHistoryDrawer
+        hasLive={Boolean(detail?.definition.published_version_id)}
+        draft={draft}
         open={versionHistoryOpen}
         flowId={flowId}
         readOnly={readOnly}
         onClose={() => setVersionHistoryOpen(false)}
         onRollback={handleRollbackVersion}
+      />
+      {detail && (
+        <FormPreviewDrawer
+          open={previewOpen}
+          onClose={() => setPreviewOpen(false)}
+          flowId={flowId}
+          detail={detail}
+          payload={buildDesignPayload()}
+          clientRevision={editRevision}
+          users={users}
+          userLoadError={usersLoadError}
+          onRetryUsers={() => void loadUsers()}
+          onLocate={locateIssue}
+        />
+      )}
+      {detail && (
+        <FlowSimulationDrawer
+          entityId={detail.definition.entity_id}
+          key={editRevision}
+          open={simulationOpen}
+          flowId={flowId}
+          payload={buildDesignPayload()}
+          clientRevision={editRevision}
+          users={users}
+          depts={depts}
+          currentUserId={currentUserId}
+          onClose={() => setSimulationOpen(false)}
+          onResultChange={setSimulationResult}
+          onLocate={(issue) => {
+            locateIssue(issue)
+            setSimulationOpen(false)
+          }}
+          onLocateNode={(nodeId) => {
+            setActiveStep(2)
+            setSelectedNodeId(nodeId)
+            setSimulationOpen(false)
+          }}
+        />
+      )}
+      <PermissionMatrixDrawer
+        computedFields={computedFields}
+        initialTarget={matrixTarget}
+        open={permissionMatrixOpen}
+        nodes={nodes}
+        formJson={formJson}
+        disabled={readOnly}
+        onClose={() => {
+          setMatrixTarget(undefined)
+          setPermissionMatrixOpen(false)
+        }}
+        onNodesChange={handleNodesChange}
       />
     </div>
   )

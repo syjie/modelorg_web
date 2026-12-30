@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   Alert,
   App,
   Button,
   Checkbox,
+  Drawer,
   Input,
   InputNumber,
+  Modal,
   Radio,
+  Segmented,
   Select,
   Switch,
   Tooltip,
@@ -15,8 +18,20 @@ import {
 import type { EntityFieldDTO, EntityListItem } from '../../../api/entity'
 import { fetchAdminEntityDetail } from '../../../api/entity'
 import Icon from '../../../components/icons'
+import SubtableConfigEditor from '../../../components/entity/SubtableConfigEditor'
+import RuleDesigner from '../../../components/design/RuleDesigner'
+import type { RuleFieldOption } from '../../../components/design/RuleDesigner'
+import FormulaEditor, {
+  type FormulaEditorField,
+} from '../../../components/design/FormulaEditor'
 import type { ProcessFormJson, ProcessFormRule } from '../../../types/process'
+import type { DesignRule } from '../../../types/rules'
+import type { FormulaConfig, FormulaResultType } from '../../../utils/formula'
+import { formulaFieldType } from '../../../utils/formula'
+import { decimalText } from '../../../utils/decimal'
 import { errorMessage } from '../../../utils/error'
+import { hasVisibleDesignOverlay } from '../../../utils/designOverlay'
+import { subtableConfigIssues } from '../../../utils/subtableConfig'
 import {
   DEFAULT_SOURCE_OPTIONS,
   TEXT_FORMAT_OPTIONS,
@@ -26,9 +41,12 @@ import {
   FORM_FIELD_TYPE_OPTIONS,
   FORM_PALETTE,
   collectAllFieldKeys,
+  collectFieldSubtreeKeys,
   createFormRule,
-  duplicateFormRule,
+  duplicateFormRuleTree,
   findFieldReferences,
+  getDescriptionContent,
+  getFormFieldDescriptors,
   getRuleDefaultValueSource,
   getRuleField,
   getRuleFixedDefaultValue,
@@ -39,6 +57,7 @@ import {
   isRecord,
   isRuleRequired,
   normalizeFormJson,
+  removeFieldDesignerReferences,
   renameFieldReferences,
   resolveRuleFieldType,
   setRuleDefaultValueSource,
@@ -50,22 +69,68 @@ import {
   type FormFieldOption,
   type FormFieldType,
 } from '../../../utils/process/formJson'
-import type { FlowGraphNode } from '../../../utils/process/flowDesign'
-import { toProcessFlowJson } from '../../../utils/process/flowDesign'
+import type {
+  FlowFieldReferenceProperty,
+  FlowGraphNode,
+} from '../../../utils/process/flowDesign'
+import { getFlowFieldReferences, toProcessFlowJson } from '../../../utils/process/flowDesign'
+import FormLayoutCanvas from './FormLayoutCanvas'
+import {
+  collectNodeIds,
+  createFormLayoutFromFields,
+  createLayoutContainerNode,
+  createLayoutNodeId,
+  duplicateLayoutFields,
+  findLayoutNodeByField,
+  findLayoutNode,
+  getFormLayoutDeviceSettings,
+  insertLayoutNode,
+  parseFormLayout,
+  removeLayoutField,
+  renameLayoutField,
+  updateLayoutNode,
+  updateFormLayoutSettings,
+  type FormLayout,
+  type FormLayoutNodeType,
+} from '../../../utils/process/formLayout'
 
 interface FormDesignerProps {
+  initialField?: string | null
   value: ProcessFormJson
   onChange: (next: ProcessFormJson) => void
   flowName: string
   disabled?: boolean
   entities: EntityListItem[]
   flowNodes: FlowGraphNode[]
+  onLocateReference?: (
+    nodeId: string,
+    path: string,
+    field: string,
+    property?: FlowFieldReferenceProperty,
+  ) => void
   onFieldRename?: (oldField: string, newField: string) => void
   onFieldRemove?: (field: string) => void
   onFieldTypeChange?: (field: string, nextType: FormFieldType) => void
 }
 
 const FIELD_KEY_PATTERN = /^[a-z][a-z0-9_]{1,63}$/
+
+const FORMULA_FIELD_TYPES = new Set<FormFieldType>([
+  'input',
+  'textarea',
+  'select',
+  'radio',
+  'serial',
+  'dataSource',
+  'region',
+  'number',
+  'lookup',
+  'member',
+  'department',
+  'switch',
+  'date',
+  'datetime',
+])
 
 const mapRuleTree = (
   rules: ProcessFormRule[],
@@ -88,6 +153,31 @@ const removeRuleTree = (rules: ProcessFormRule[], field: string): ProcessFormRul
     .map((rule) =>
       rule.children?.length ? { ...rule, children: removeRuleTree(rule.children, field) } : rule,
     )
+
+const insertRuleAfter = (
+  rules: ProcessFormRule[],
+  field: string,
+  nextRule: ProcessFormRule,
+): { rules: ProcessFormRule[]; inserted: boolean } => {
+  for (let index = 0; index < rules.length; index += 1) {
+    const rule = rules[index]
+    if (getRuleField(rule) === field) {
+      return {
+        rules: [...rules.slice(0, index + 1), nextRule, ...rules.slice(index + 1)],
+        inserted: true,
+      }
+    }
+    if (rule.children?.length) {
+      const childResult = insertRuleAfter(rule.children, field, nextRule)
+      if (childResult.inserted) {
+        const nextRules = rules.slice()
+        nextRules[index] = { ...rule, children: childResult.rules }
+        return { rules: nextRules, inserted: true }
+      }
+    }
+  }
+  return { rules, inserted: false }
+}
 
 const findRuleByField = (
   rules: ProcessFormRule[],
@@ -131,32 +221,205 @@ const getRelatedEntityId = (rule: ProcessFormRule): number | null => {
   return Number.isFinite(numeric) && numeric > 0 ? numeric : null
 }
 
+function LayoutTitleInput({
+  value,
+  disabled,
+  ariaLabel,
+  onCommit,
+}: {
+  value: string
+  disabled: boolean
+  ariaLabel: string
+  onCommit: (value: string) => void
+}) {
+  const [draft, setDraft] = useState(value)
+
+  useEffect(() => {
+    setDraft(value)
+  }, [value])
+
+  const commit = () => {
+    const next = draft.trim()
+    if (!next) {
+      setDraft(value)
+      return
+    }
+    if (next !== value) onCommit(next)
+    setDraft(next)
+  }
+
+  return (
+    <Input
+      aria-label={ariaLabel}
+      value={draft}
+      disabled={disabled}
+      maxLength={80}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onPressEnter={commit}
+    />
+  )
+}
+
+function LayoutWidthInput({
+  value,
+  disabled,
+  onCommit,
+}: {
+  value: number
+  disabled: boolean
+  onCommit: (value: number) => void
+}) {
+  const [draft, setDraft] = useState<number | null>(value)
+
+  useEffect(() => {
+    setDraft(value)
+  }, [value])
+
+  const commit = () => {
+    if (draft === null) {
+      setDraft(value)
+      return
+    }
+    const next = Math.max(80, Math.min(800, Math.round(draft)))
+    setDraft(next)
+    if (next !== value) onCommit(next)
+  }
+
+  return (
+    <InputNumber
+      aria-label="列宽"
+      min={80}
+      max={800}
+      step={10}
+      precision={0}
+      value={draft}
+      disabled={disabled}
+      onChange={(next) => setDraft(typeof next === 'number' ? next : null)}
+      onBlur={commit}
+      onPressEnter={commit}
+    />
+  )
+}
+
 /** 表单设计器：左侧控件库、中间画布、右侧属性面板 */
 export default function FormDesigner({
+  initialField,
   value,
   onChange,
   flowName,
   disabled = false,
   entities,
   flowNodes,
+  onLocateReference,
   onFieldRename,
   onFieldRemove,
   onFieldTypeChange,
 }: FormDesignerProps) {
   const { modal } = App.useApp()
-  const [selectedField, setSelectedField] = useState<string | null>(null)
+  const copiedField = useRef<ProcessFormRule | null>(null)
+  const [selectedField, setSelectedField] = useState<string | null>(initialField || null)
+  useEffect(() => {
+    if (initialField) setSelectedField(initialField)
+  }, [initialField])
+  useEffect(() => {
+    if (!initialField) return
+    const frame = window.requestAnimationFrame(() => {
+      const target = [...document.querySelectorAll<HTMLElement>('[data-form-field]')]
+        .find((element) => element.dataset.formField === initialField)
+      if (!target) return
+      target.classList.add('is-focus-target')
+      target.tabIndex = -1
+      target.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      target.focus()
+      window.setTimeout(() => target.classList.remove('is-focus-target'), 1600)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [initialField])
   const [dragIndex, setDragIndex] = useState<number | null>(null)
   const [formNameDraft, setFormNameDraft] = useState('')
   const [formDescriptionDraft, setFormDescriptionDraft] = useState('')
   const [formNameEditing, setFormNameEditing] = useState(false)
+  const [removalField, setRemovalField] = useState('')
+  const [confirmedRemovals, setConfirmedRemovals] = useState<string[]>([])
+  const [referencesOpen, setReferencesOpen] = useState(false)
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const [formulasOpen, setFormulasOpen] = useState(false)
+  const [formulaTarget, setFormulaTarget] = useState<string | null>(null)
+  const [activeContainerId, setActiveContainerId] = useState<string | null>(null)
+  const [layoutHierarchyOpen, setLayoutHierarchyOpen] = useState(false)
+  const [designDevice, setDesignDevice] = useState<'desktop' | 'mobile'>('desktop')
 
   const allFieldKeys = useMemo(() => collectAllFieldKeys(value.rule), [value.rule])
+  const recursiveRules = useMemo(() => {
+    const result: ProcessFormRule[] = []
+    const walk = (rules: ProcessFormRule[]) => {
+      rules.forEach((rule) => {
+        result.push(rule)
+        if (rule.children?.length) walk(rule.children)
+      })
+    }
+    walk(value.rule)
+    return result
+  }, [value.rule])
+  const formLayout = useMemo(
+    () => parseFormLayout(value.designer?.layout, allFieldKeys).layout,
+    [allFieldKeys, value.designer?.layout],
+  )
+  const selectedContainer = useMemo(
+    () => formLayout && activeContainerId ? findLayoutNode(formLayout, activeContainerId) : null,
+    [activeContainerId, formLayout],
+  )
   const selectedRule = useMemo(
     () => findRuleByField(value.rule, selectedField),
     [value.rule, selectedField],
   )
   const formTitle = String(value.options.formTitle ?? '').trim() || flowName || '未命名表单'
   const formDescription = String(value.options.description ?? '')
+  const linkageRules = (value.designer?.rules || []) as DesignRule[]
+  const formFormulas = useMemo(
+    () =>
+      Array.isArray(value.designer?.formulas)
+        ? (value.designer.formulas as FormulaConfig[]).filter((item) =>
+            item && typeof item === 'object' && typeof item.expression === 'string',
+          )
+        : [],
+    [value.designer?.formulas],
+  )
+  const ruleFields = useMemo<RuleFieldOption[]>(
+    () =>
+      value.rule.flatMap((rule) => {
+        const field = getRuleField(rule)
+        if (!field) return []
+        const fieldType = resolveRuleFieldType(rule)
+        const meta = FORM_FIELD_META[fieldType]
+        return [{
+          value: field,
+          label: `${getRuleTitle(rule)} (${field})`,
+          type: meta.ruleType,
+          lookupEntityId: fieldType === 'lookup' ? getRelatedEntityId(rule) : undefined,
+          writable:
+            meta.dataField &&
+            !['calculate', 'stat', 'serial', 'subform'].includes(fieldType),
+        }]
+      }),
+    [value.rule],
+  )
+  const formulaFields = useMemo<FormulaEditorField[]>(
+    () =>
+      value.rule.flatMap((rule) => {
+        const field = getRuleField(rule)
+        if (!field) return []
+        const fieldType = resolveRuleFieldType(rule)
+        if (!FORMULA_FIELD_TYPES.has(fieldType)) return []
+        return [{
+          field,
+          label: getRuleTitle(rule),
+          type: formulaFieldType(fieldType) as FormulaResultType,
+        }]
+      }),
+    [value.rule],
+  )
 
   useEffect(() => {
     if (selectedField && !allFieldKeys.includes(selectedField)) {
@@ -165,15 +428,26 @@ export default function FormDesigner({
   }, [allFieldKeys, selectedField])
 
   useEffect(() => {
+    if (activeContainerId && !collectNodeIds(formLayout).has(activeContainerId)) {
+      setActiveContainerId(null)
+    }
+  }, [activeContainerId, formLayout])
+
+  useEffect(() => {
     setFormNameDraft(String(value.options.formTitle ?? ''))
     setFormDescriptionDraft(String(value.options.description ?? ''))
   }, [value.options.formTitle, value.options.description])
 
-  const getReferenceLabels = (field: string): string[] => {
-    const flowJson = toProcessFlowJson(flowNodes, value)
-    const refs = findFieldReferences(value, flowJson, field)
-    return Array.from(new Set(refs.map((item) => item.label)))
+  const referencesFor = (field: string) => {
+    const nodes = getFlowFieldReferences(flowNodes, field)
+    const others = findFieldReferences(value, toProcessFlowJson(flowNodes, value), field)
+      .filter((ref) => !ref.nodeId || !nodes.some((item) => item.nodeId === ref.nodeId &&
+        (ref.type === 'permission'
+          ? ['permissions', 'approver'].includes(item.property)
+          : item.property === 'condition')))
+    return [...nodes, ...others]
   }
+  const getReferenceLabels = (field: string) => referencesFor(field).map((item) => item.label)
 
   const updateFormOptions = (patch: Record<string, unknown>) => {
     if (disabled) return
@@ -186,7 +460,7 @@ export default function FormDesigner({
     })
   }
 
-  const updateFormLayout = (patch: Record<string, unknown>) => {
+  const updateDesktopSettings = (patch: Record<string, unknown>) => {
     if (disabled) return
     onChange({
       ...value,
@@ -197,20 +471,158 @@ export default function FormDesigner({
           ...patch,
         },
       },
+      ...(formLayout
+        ? {
+            designer: {
+              ...(value.designer || {}),
+              schemaVersion: 1,
+              layout: updateFormLayoutSettings(formLayout, { desktop: patch }),
+            },
+          }
+        : {}),
     })
   }
 
-  const addField = (type: FormFieldType, atIndex?: number) => {
+  const updateMobileSettings = (patch: Record<string, unknown>) => {
+    if (disabled || !formLayout) return
+    updateContainerLayout(updateFormLayoutSettings(formLayout, { mobile: patch }))
+  }
+
+  const updateContainerLayout = (nextLayout: FormLayout) => {
+    if (disabled) return
+    onChange({
+      ...value,
+      designer: {
+        ...(value.designer || {}),
+        schemaVersion: 1,
+        layout: nextLayout,
+      },
+    })
+  }
+
+  const updateSelectedContainer = (
+    updater: Parameters<typeof updateLayoutNode>[2],
+  ) => {
+    if (disabled || !formLayout || !activeContainerId) return
+    updateContainerLayout(updateLayoutNode(formLayout, activeContainerId, updater))
+  }
+
+  const addContainerSection = () => {
+    updateSelectedContainer((node) => {
+      if ((node.type !== 'tabs' && node.type !== 'steps') || !formLayout) return node
+      const id = createLayoutNodeId(formLayout, 'layout_section')
+      return {
+        ...node,
+        sections: [
+          ...node.sections,
+          {
+            id,
+            title: node.type === 'tabs' ? `标签 ${node.sections.length + 1}` : `第 ${node.sections.length + 1} 步`,
+            children: [],
+          },
+        ],
+      }
+    })
+  }
+
+  const removeContainerSection = (sectionId: string) => {
+    updateSelectedContainer((node) => {
+      if ((node.type !== 'tabs' && node.type !== 'steps') || node.sections.length <= 1) return node
+      return { ...node, sections: node.sections.filter((section) => section.id !== sectionId) }
+    })
+  }
+
+  const addTableColumn = () => {
+    updateSelectedContainer((node) => {
+      if (node.type !== 'table' || !formLayout) return node
+      const id = createLayoutNodeId(formLayout, 'layout_column')
+      return {
+        ...node,
+        columns: [
+          ...node.columns,
+          {
+            id,
+            title: `列 ${node.columns.length + 1}`,
+            width: 240,
+            children: [],
+          },
+        ],
+      }
+    })
+  }
+
+  const removeTableColumn = (columnId: string) => {
+    updateSelectedContainer((node) => {
+      if (node.type !== 'table' || node.columns.length <= 1) return node
+      return { ...node, columns: node.columns.filter((column) => column.id !== columnId) }
+    })
+  }
+
+  const enableContainerLayout = () => {
+    if (disabled) return
+    const fieldKeys = getFormFieldDescriptors(value, { includeNonData: true })
+      .filter((descriptor) => descriptor.parentFormField)
+      .map((descriptor) => descriptor.field)
+    updateContainerLayout(createFormLayoutFromFields(fieldKeys))
+    setActiveContainerId(null)
+    setSelectedField(null)
+  }
+
+  const addContainer = (type: Exclude<FormLayoutNodeType, 'field'>) => {
+    if (disabled || !formLayout) return
+    const node = createLayoutContainerNode(type, formLayout)
+    updateContainerLayout(insertLayoutNode(formLayout, node, activeContainerId))
+  }
+
+  const updateFormFormulas = (nextFormulas: FormulaConfig[]) => {
+    if (disabled) return
+    onChange({
+      ...value,
+      designer: {
+        ...(value.designer || {}),
+        schemaVersion: 1,
+        formulas: nextFormulas,
+      },
+    })
+  }
+
+  const addField = (
+    type: FormFieldType,
+    atIndex?: number,
+    containerId: string | null = activeContainerId,
+  ) => {
     if (disabled) return
     const nextRule = createFormRule(type, collectAllFieldKeys(value.rule))
+    const nextField = getRuleField(nextRule)
     const nextRules = value.rule.slice()
     const index =
       atIndex === undefined || atIndex < 0 || atIndex > nextRules.length
         ? nextRules.length
         : atIndex
     nextRules.splice(index, 0, nextRule)
-    onChange({ ...value, rule: nextRules })
-    setSelectedField(getRuleField(nextRule))
+    if (formLayout && nextField) {
+      const nextLayout = insertLayoutNode(
+        formLayout,
+        {
+          id: createLayoutNodeId(formLayout, 'layout_field'),
+          type: 'field',
+          field: nextField,
+        },
+        containerId,
+      )
+      onChange({
+        ...value,
+        rule: nextRules,
+        designer: {
+          ...(value.designer || {}),
+          schemaVersion: 1,
+          layout: nextLayout,
+        },
+      })
+    } else {
+      onChange({ ...value, rule: nextRules })
+    }
+    setSelectedField(nextField)
   }
 
   const updateRule = (field: string, updater: (rule: ProcessFormRule) => ProcessFormRule) => {
@@ -234,34 +646,79 @@ export default function FormDesigner({
       rawNewField,
     ).formJson
     onFieldRename?.(oldField, rawNewField)
-    onChange(normalizeFormJson(rewritten))
+    const normalized = normalizeFormJson(rewritten)
+    onChange(
+      formLayout
+        ? {
+            ...normalized,
+            designer: {
+              ...(normalized.designer || {}),
+              schemaVersion: 1,
+              layout: renameLayoutField(formLayout, oldField, rawNewField),
+            },
+          }
+        : normalized,
+    )
     setSelectedField(rawNewField)
   }
 
   const applyDelete = (field: string) => {
     if (disabled) return
-    onChange({ ...value, rule: removeRuleTree(value.rule, field) })
-    onFieldRemove?.(field)
-    if (selectedField === field) {
+    const subtreeFields = collectFieldSubtreeKeys(value.rule, field)
+    let nextLayout = formLayout
+    subtreeFields.forEach((subtreeField) => {
+      if (nextLayout) nextLayout = removeLayoutField(nextLayout, subtreeField)
+    })
+    let cleaned = value
+    subtreeFields.forEach((subtreeField) => {
+      cleaned = removeFieldDesignerReferences(cleaned, subtreeField)
+    })
+    onChange({
+      ...cleaned,
+      rule: removeRuleTree(cleaned.rule, field),
+      ...(nextLayout
+        ? {
+            designer: {
+              ...(cleaned.designer || {}),
+              schemaVersion: 1,
+              layout: nextLayout,
+            },
+          }
+        : {}),
+    })
+    subtreeFields.forEach((subtreeField) => {
+      onFieldRemove?.(subtreeField)
+    })
+    if (selectedField && subtreeFields.includes(selectedField)) {
       setSelectedField(null)
     }
   }
 
+  const deletionImpacts = (field: string) =>
+    collectFieldSubtreeKeys(value.rule, field).flatMap((key) =>
+      referencesFor(key).map((ref, index) => ({
+        id: JSON.stringify([key, index, ref]),
+        field: key,
+        ref,
+        permission: 'property' in ref && ref.property === 'permissions',
+        mapping: 'property' in ref && ref.property === 'mapping',
+      })),
+    )
+  const impacts = removalField ? deletionImpacts(removalField) : []
+  const permissions = impacts.filter((item) => item.permission)
+  const mappings = impacts.filter((item) => item.mapping)
+  const critical = impacts.filter((item) => !item.permission && !item.mapping)
+  const canRemove = !disabled && !mappings.length &&
+    critical.every(({ id }) => confirmedRemovals.includes(id))
+
   const handleDeleteField = (field: string) => {
     if (disabled) return
-    const refs = getReferenceLabels(field)
-    if (!refs.length) {
+    if (!deletionImpacts(field).length) {
       applyDelete(field)
       return
     }
-    modal.confirm({
-      title: '删除字段',
-      content: `该字段被以下位置引用：${refs.join('；')}。删除后将同步清理这些引用。`,
-      okText: '删除并清理',
-      okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: () => applyDelete(field),
-    })
+    setConfirmedRemovals([])
+    setRemovalField(field)
   }
 
   const handleTypeChange = (field: string, nextType: FormFieldType) => {
@@ -287,17 +744,78 @@ export default function FormDesigner({
   const duplicateField = (rule: ProcessFormRule) => {
     if (disabled) return
     const field = getRuleField(rule)
-    const index = value.rule.findIndex((item) => getRuleField(item) === field)
-    if (index < 0) return
-    const nextRule = duplicateFormRule(rule, collectAllFieldKeys(value.rule))
-    const nextRules = value.rule.slice()
-    nextRules.splice(index + 1, 0, nextRule)
-    onChange({ ...value, rule: nextRules })
-    setSelectedField(getRuleField(nextRule))
+    const duplicated = duplicateFormRuleTree(rule, collectAllFieldKeys(value.rule))
+    const nextRule = duplicated.rule
+    const inserted = insertRuleAfter(value.rule, field, nextRule)
+    if (!inserted.inserted) return
+    const nextRules = inserted.rules
+    const nextField = duplicated.fieldMap.get(field) || getRuleField(nextRule)
+    if (formLayout && nextField) {
+      const usedIds = collectNodeIds(formLayout)
+      let nextIdIndex = usedIds.size + 1
+      const createDuplicateNodeId = () => {
+        let id = `layout_field_${nextIdIndex}`
+        while (usedIds.has(id)) {
+          nextIdIndex += 1
+          id = `layout_field_${nextIdIndex}`
+        }
+        usedIds.add(id)
+        nextIdIndex += 1
+        return id
+      }
+      onChange({
+        ...value,
+        rule: nextRules,
+        designer: {
+          ...(value.designer || {}),
+          schemaVersion: 1,
+          layout: duplicateLayoutFields(
+            formLayout,
+            duplicated.fieldMap,
+            createDuplicateNodeId,
+          ),
+        },
+      })
+    } else {
+      onChange({ ...value, rule: nextRules })
+    }
+    setSelectedField(nextField)
   }
 
-  const moveField = (field: string, direction: -1 | 1) => {
+  useEffect(() => {
     if (disabled) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey ||
+        event.shiftKey || hasVisibleDesignOverlay()) return
+      if (event.target instanceof HTMLElement &&
+        event.target.closest('input, textarea, select, [contenteditable="true"]')) return
+      const key = event.key.toLowerCase()
+      if (event.ctrlKey || event.metaKey) {
+        if (key === 'v' && copiedField.current) {
+          event.preventDefault()
+          if (!allFieldKeys.includes(getRuleField(copiedField.current))) {
+            modal.info({ title: '原字段已删除或改名，请重新选择要复制的字段' })
+            return
+          }
+          duplicateField(copiedField.current)
+        } else if (selectedRule && key === 'c' && !window.getSelection()?.toString()) {
+          event.preventDefault()
+          copiedField.current = structuredClone(selectedRule)
+        } else if (selectedRule && key === 'd') {
+          event.preventDefault()
+          duplicateField(selectedRule)
+        }
+      } else if (selectedField && (key === 'delete' || key === 'backspace')) {
+        event.preventDefault()
+        handleDeleteField(selectedField)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
+  const moveField = (field: string, direction: -1 | 1) => {
+    if (disabled || formLayout) return
     const index = value.rule.findIndex((item) => getRuleField(item) === field)
     const target = index + direction
     if (index < 0 || target < 0 || target >= value.rule.length) return
@@ -308,7 +826,7 @@ export default function FormDesigner({
   }
 
   const reorderFieldTo = (sourceIndex: number, targetIndex: number) => {
-    if (disabled || sourceIndex === targetIndex) return
+    if (disabled || formLayout || sourceIndex === targetIndex) return
     const nextRules = value.rule.slice()
     const [moved] = nextRules.splice(sourceIndex, 1)
     const adjusted = sourceIndex < targetIndex ? targetIndex - 1 : targetIndex
@@ -344,12 +862,98 @@ export default function FormDesigner({
     setFormNameEditing(false)
   }
 
-  const refsForSelected = selectedField ? getReferenceLabels(selectedField) : []
+  const selectedRefs = selectedField ? referencesFor(selectedField) : []
+  const refsForSelected = selectedRefs.map((item) => item.label)
   const labelWidth = Number(value.options.form?.labelWidth) || 120
   const labelPosition = String(value.options.form?.labelPosition || 'left')
+  const desktopSettings = getFormLayoutDeviceSettings(formLayout, 'desktop', {
+    gap: 12,
+    labelWidth,
+    labelPosition:
+      labelPosition === 'right' || labelPosition === 'top' ? labelPosition : 'left',
+  })
+  const mobileSettings = getFormLayoutDeviceSettings(formLayout, 'mobile', desktopSettings)
+  const selectedFieldLayoutNode = selectedField && formLayout
+    ? findLayoutNodeByField(formLayout, selectedField)
+    : null
+  const selectedFormulaTarget =
+    formulaTarget && formulaFields.some((field) => field.field === formulaTarget)
+      ? formulaTarget
+      : formFormulas.find((item) =>
+          formulaFields.some((field) => field.field === item.target),
+        )?.target || formulaFields[0]?.field || null
+  const selectedFormulaField = formulaFields.find(
+    (field) => field.field === selectedFormulaTarget,
+  )
+  const selectedFormula = formFormulas.find(
+    (item) => item.target === selectedFormulaTarget,
+  )
+  const formulaValue: FormulaConfig = selectedFormula || {
+    target: selectedFormulaTarget || undefined,
+    expression: '',
+    result_type: selectedFormulaField?.type as FormulaResultType | undefined,
+    scale: selectedFormulaField?.type === 'number' ? 2 : undefined,
+    null_policy: 'propagate',
+    formula_version: 1,
+  }
 
   return (
     <div className="fd-shell">
+      {removalField && <Modal
+        open
+        title={`删除字段 · ${removalField}`}
+        okText="删除并清理"
+        cancelText="取消"
+        okButtonProps={{ danger: true, disabled: !canRemove }}
+        onCancel={() => setRemovalField('')}
+        onOk={() => {
+          if (!canRemove || !removalField) return
+          applyDelete(removalField)
+          setRemovalField('')
+        }}
+      >
+        {permissions.length > 0 && <>
+          <strong>以下权限将随字段一起清理</strong>
+          <ul>
+            {permissions.map(({ id, field, ref }) => (
+              <li key={id}>{field} · {ref.label} {'detail' in ref && ref.detail}</li>
+            ))}
+          </ul>
+        </>}
+        {mappings.length > 0 && <>
+          <Alert type="warning" showIcon message="请先在对应节点替换或移除字段映射，再删除字段" />
+          {mappings.map(({ id, field, ref }) => (
+            <div key={id}>
+              {field} · {ref.label} {'detail' in ref && ref.detail}
+              {onLocateReference && 'path' in ref && (
+                <Button type="link" onClick={() => {
+                  setRemovalField('')
+                  onLocateReference(
+                    ref.nodeId,
+                    ref.path,
+                    field,
+                    'property' in ref ? ref.property : undefined,
+                  )
+                }}>定位配置</Button>
+              )}
+            </div>
+          ))}
+        </>}
+        {critical.length > 0 && <>
+          <p>请逐项确认要移除的配置。需要保留时，请取消并先替换引用字段。</p>
+          {critical.map(({ id, field, ref }) => (
+            <div key={id} style={{ marginBlock: 8 }}>
+              <Checkbox
+                checked={confirmedRemovals.includes(id)}
+                onChange={({ target }) => setConfirmedRemovals((previous) =>
+                  target.checked ? [...previous, id] : previous.filter((item) => item !== id))}
+              >
+                移除 {field} · {ref.label} {'detail' in ref && ref.detail}
+              </Checkbox>
+            </div>
+          ))}
+        </>}
+      </Modal>}
       <aside className="fd-palette">
         <div className="fd-palette-title">表单控件</div>
         <div className="fd-palette-scroll">
@@ -387,6 +991,57 @@ export default function FormDesigner({
         <div className="fd-canvas-toolbar">
           <span>点击或拖拽左侧控件添加到表单</span>
           <span className="fd-canvas-count">共 {value.rule.length} 个字段</span>
+          <span className="fd-canvas-count">联动规则 {linkageRules.length} 条</span>
+          <span className="fd-canvas-count">公式 {formFormulas.length} 条</span>
+          {formLayout ? (
+            <>
+              <Segmented
+                size="small"
+                aria-label="设计终端预览"
+                value={designDevice}
+                options={[
+                  { value: 'desktop', label: '桌面' },
+                  { value: 'mobile', label: '手机' },
+                ]}
+                onChange={(next) => setDesignDevice(next as 'desktop' | 'mobile')}
+              />
+              <Select
+                size="small"
+                aria-label="添加布局容器"
+                placeholder="添加容器"
+                value={null}
+                style={{ width: 130 }}
+                disabled={disabled}
+                options={[
+                  { value: 'grid', label: '栅格（24 列）' },
+                  { value: 'group', label: '分组' },
+                  { value: 'collapse', label: '折叠面板' },
+                  { value: 'tabs', label: '标签页' },
+                  { value: 'steps', label: '分步骤' },
+                  { value: 'table', label: '表格布局' },
+                ]}
+                onChange={(value) => {
+                  if (value) addContainer(value as Exclude<FormLayoutNodeType, 'field'>)
+                }}
+              />
+              <Button
+                size="small"
+                onClick={() => setLayoutHierarchyOpen((current) => !current)}
+              >
+                {layoutHierarchyOpen ? '隐藏层级树' : '层级树'}
+              </Button>
+            </>
+          ) : (
+            <Button size="small" disabled={disabled} onClick={enableContainerLayout}>
+              启用容器布局
+            </Button>
+          )}
+          <Button size="small" onClick={() => setRulesOpen(true)}>
+            联动规则
+          </Button>
+          <Button size="small" onClick={() => setFormulasOpen(true)}>
+            表单公式
+          </Button>
         </div>
         <div className="fd-canvas-scroll">
           <div className="fd-paper" onClick={() => setSelectedField(null)}>
@@ -416,6 +1071,32 @@ export default function FormDesigner({
               <p className="fd-form-desc">{formDescription || '在右侧表单设置中填写表单说明'}</p>
             </div>
 
+            {formLayout ? (
+              <FormLayoutCanvas
+                layout={formLayout}
+                rules={recursiveRules}
+                disabled={disabled}
+                device={designDevice}
+                selectedField={selectedField}
+                activeContainerId={activeContainerId}
+                showHierarchy={layoutHierarchyOpen}
+                onChange={updateContainerLayout}
+                onSelectField={setSelectedField}
+                onSelectContainer={setActiveContainerId}
+                onDeleteField={(rule) => {
+                  const field = getRuleField(rule)
+                  if (field) handleDeleteField(field)
+                }}
+                onDuplicateField={duplicateField}
+                onAddField={(fieldType, containerId) => {
+                  const item = FORM_PALETTE
+                    .flatMap((group) => group.items)
+                    .find((candidate) => candidate.type === fieldType)
+                  if (item) addField(item.type, undefined, containerId)
+                }}
+                renderPreview={(rule) => <FieldPreview rule={rule} entities={entities} />}
+              />
+            ) : (
             <div
               className={`fd-field-list${value.rule.length === 0 ? ' is-empty' : ''}`}
               onDragOver={(event) => {
@@ -437,6 +1118,7 @@ export default function FormDesigner({
                 return (
                   <div
                     key={`${field}-${index}`}
+                    data-form-field={field}
                     className={`fd-field-row${selected ? ' is-active' : ''}${disabled ? ' is-readonly' : ''}`}
                     draggable={!disabled}
                     onClick={(event) => {
@@ -522,7 +1204,7 @@ export default function FormDesigner({
                       <div className="fd-desc-preview">
                         <div className="fd-desc-preview-title">{getRuleTitle(rule)}</div>
                         <div className="fd-desc-preview-body">
-                          {String(rule.props?.content ?? '请填写说明文字')}
+                          {getDescriptionContent(rule.props, '请填写说明文字')}
                         </div>
                       </div>
                     ) : (
@@ -553,21 +1235,189 @@ export default function FormDesigner({
                 </div>
               )}
             </div>
+            )}
           </div>
         </div>
       </main>
 
       <aside className="fd-props">
         <div className="fd-props-head">
-          {selectedRule ? '字段属性' : '表单设置'}
+          {selectedRule ? '字段属性' : selectedContainer ? '容器属性' : '表单设置'}
           {selectedRule && (
             <span className="fd-props-type">
               {FORM_FIELD_META[resolveRuleFieldType(selectedRule)].label}
             </span>
           )}
+          {selectedContainer && !selectedRule && (
+            <span className="fd-props-type">{selectedContainer.type}</span>
+          )}
         </div>
         <div className="fd-props-body">
-          {!selectedRule && (
+          {!selectedRule && selectedContainer && (
+            <div className="fd-form-settings">
+              {formLayout && (
+                <div className="fd-prop-item">
+                  <label className="fd-prop-label">手机列宽</label>
+                  <InputNumber
+                    min={1}
+                    max={mobileSettings.columns}
+                    precision={0}
+                    style={{ width: '100%' }}
+                    disabled={disabled}
+                    value={selectedContainer.mobileSpan ?? mobileSettings.columns}
+                    onChange={(next) => {
+                      if (next === null) return
+                      const mobileSpan = Math.max(
+                        1,
+                        Math.min(mobileSettings.columns, Math.round(Number(next))),
+                      )
+                      updateSelectedContainer((node) => ({ ...node, mobileSpan }))
+                    }}
+                  />
+                  <div className="fd-prop-hint">
+                    当前手机布局为 {mobileSettings.columns} 列
+                  </div>
+                </div>
+              )}
+              {(selectedContainer.type === 'group' || selectedContainer.type === 'collapse') && (
+                <div className="fd-prop-item">
+                  <label className="fd-prop-label">容器标题</label>
+                  <LayoutTitleInput
+                    ariaLabel="容器标题"
+                    value={selectedContainer.title}
+                    disabled={disabled}
+                    onCommit={(title) => {
+                      updateSelectedContainer((node) =>
+                        node.type === 'group' || node.type === 'collapse'
+                          ? { ...node, title }
+                          : node,
+                      )
+                    }}
+                  />
+                </div>
+              )}
+              {selectedContainer.type === 'collapse' && (
+                <div className="fd-prop-item">
+                  <label className="fd-prop-label">默认展开</label>
+                  <Switch
+                    disabled={disabled}
+                    checked={selectedContainer.defaultOpen}
+                    onChange={(defaultOpen) => {
+                      updateSelectedContainer((node) =>
+                        node.type === 'collapse' ? { ...node, defaultOpen } : node,
+                      )
+                    }}
+                  />
+                </div>
+              )}
+              {(selectedContainer.type === 'tabs' || selectedContainer.type === 'steps') && (
+                <div className="fd-prop-item">
+                  <label className="fd-prop-label">
+                    {selectedContainer.type === 'tabs' ? '标签分区' : '步骤分区'}
+                  </label>
+                  <div className="fd-container-config-list">
+                    {selectedContainer.sections.map((section) => (
+                      <div className="fd-container-config-row" key={section.id}>
+                        <LayoutTitleInput
+                          ariaLabel={`${selectedContainer.type === 'tabs' ? '标签' : '步骤'}标题`}
+                          value={section.title}
+                          disabled={disabled}
+                          onCommit={(title) => {
+                            updateSelectedContainer((node) => {
+                              if (node.type !== 'tabs' && node.type !== 'steps') return node
+                              return {
+                                ...node,
+                                sections: node.sections.map((item) =>
+                                  item.id === section.id ? { ...item, title } : item,
+                                ),
+                              }
+                            })
+                          }}
+                        />
+                        <Button
+                          danger
+                          disabled={disabled || selectedContainer.sections.length <= 1}
+                          onClick={() => removeContainerSection(section.id)}
+                        >
+                          删除
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                  <Button
+                    block
+                    disabled={disabled}
+                    onClick={addContainerSection}
+                  >
+                    添加{selectedContainer.type === 'tabs' ? '标签' : '步骤'}
+                  </Button>
+                </div>
+              )}
+              {selectedContainer.type === 'table' && (
+                <div className="fd-prop-item">
+                  <label className="fd-prop-label">表格列</label>
+                  <div className="fd-container-config-list">
+                    {selectedContainer.columns.map((column) => (
+                      <div className="fd-container-config-row is-table" key={column.id}>
+                        <LayoutTitleInput
+                          ariaLabel="列标题"
+                          value={column.title}
+                          disabled={disabled}
+                          onCommit={(title) => {
+                            updateSelectedContainer((node) => {
+                              if (node.type !== 'table') return node
+                              return {
+                                ...node,
+                                columns: node.columns.map((item) =>
+                                  item.id === column.id ? { ...item, title } : item,
+                                ),
+                              }
+                            })
+                          }}
+                        />
+                        <LayoutWidthInput
+                          value={column.width}
+                          disabled={disabled}
+                          onCommit={(width) => {
+                            updateSelectedContainer((node) => {
+                              if (node.type !== 'table') return node
+                              return {
+                                ...node,
+                                columns: node.columns.map((item) =>
+                                  item.id === column.id
+                                    ? { ...item, width }
+                                    : item,
+                                ),
+                              }
+                            })
+                          }}
+                        />
+                        <Button
+                          danger
+                          disabled={disabled || selectedContainer.columns.length <= 1}
+                          onClick={() => removeTableColumn(column.id)}
+                        >
+                          删除
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                  <Button block disabled={disabled} onClick={addTableColumn}>
+                    添加列
+                  </Button>
+                </div>
+              )}
+              {selectedContainer.type === 'grid' && (
+                <Alert
+                  type="info"
+                  showIcon
+                  message="栅格容器"
+                  description="将字段或其他容器拖入后，可在画布中拖动节点边缘调整 1 到 24 列的栅格宽度。"
+                />
+              )}
+            </div>
+          )}
+          {!selectedRule && !selectedContainer && (
             <div className="fd-form-settings">
               <div className="fd-prop-item">
                 <label className="fd-prop-label">表单标题</label>
@@ -602,9 +1452,9 @@ export default function FormDesigner({
                     step={10}
                     style={{ width: '100%' }}
                     disabled={disabled}
-                    value={labelWidth}
+                    value={formLayout ? desktopSettings.labelWidth : labelWidth}
                     onChange={(next) => {
-                      if (next !== null) updateFormLayout({ labelWidth: Number(next) })
+                      if (next !== null) updateDesktopSettings({ labelWidth: Number(next) })
                     }}
                   />
                 </div>
@@ -613,40 +1463,306 @@ export default function FormDesigner({
                   <Select
                     style={{ width: '100%' }}
                     disabled={disabled}
-                    value={labelPosition}
+                    value={formLayout ? desktopSettings.labelPosition : labelPosition}
                     options={[
                       { value: 'left', label: '左对齐' },
                       { value: 'right', label: '右对齐' },
                       { value: 'top', label: '顶部对齐' },
                     ]}
-                    onChange={(next) => updateFormLayout({ labelPosition: next })}
+                    onChange={(next) => updateDesktopSettings({ labelPosition: next })}
                   />
                 </div>
               </div>
+              {formLayout && (
+                <>
+                  <div className="fd-prop-grid">
+                    <div className="fd-prop-item">
+                      <label className="fd-prop-label">桌面间距</label>
+                      <InputNumber
+                        min={0}
+                        max={48}
+                        precision={0}
+                        style={{ width: '100%' }}
+                        disabled={disabled}
+                        value={desktopSettings.gap}
+                        onChange={(next) => {
+                          if (next !== null) updateDesktopSettings({ gap: Number(next) })
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div
+                    className="fd-prop-label"
+                    style={{ marginTop: 14 }}
+                  >
+                    手机布局
+                  </div>
+                  <div className="fd-prop-grid">
+                    <div className="fd-prop-item">
+                      <label className="fd-prop-label">手机列数</label>
+                      <InputNumber
+                        min={1}
+                        max={4}
+                        precision={0}
+                        style={{ width: '100%' }}
+                        disabled={disabled}
+                        value={mobileSettings.columns}
+                        onChange={(next) => {
+                          if (next !== null) {
+                            updateMobileSettings({
+                              columns: Math.max(1, Math.min(4, Math.round(Number(next)))),
+                            })
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="fd-prop-item">
+                      <label className="fd-prop-label">手机间距</label>
+                      <InputNumber
+                        min={0}
+                        max={48}
+                        precision={0}
+                        style={{ width: '100%' }}
+                        disabled={disabled}
+                        value={mobileSettings.gap}
+                        onChange={(next) => {
+                          if (next !== null) {
+                            updateMobileSettings({
+                              gap: Math.max(0, Math.min(48, Math.round(Number(next)))),
+                            })
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="fd-prop-item">
+                      <label className="fd-prop-label">手机标题宽度</label>
+                      <InputNumber
+                        min={60}
+                        max={240}
+                        step={10}
+                        style={{ width: '100%' }}
+                        disabled={disabled}
+                        value={mobileSettings.labelWidth}
+                        onChange={(next) => {
+                          if (next !== null) {
+                            updateMobileSettings({
+                              labelWidth: Math.max(60, Math.min(240, Math.round(Number(next)))),
+                            })
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="fd-prop-item">
+                      <label className="fd-prop-label">手机标题位置</label>
+                      <Select
+                        style={{ width: '100%' }}
+                        disabled={disabled}
+                        value={mobileSettings.labelPosition}
+                        options={[
+                          { value: 'left', label: '左对齐' },
+                          { value: 'right', label: '右对齐' },
+                          { value: 'top', label: '顶部对齐' },
+                        ]}
+                        onChange={(next) => updateMobileSettings({ labelPosition: next })}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
               <Alert
                 type="info"
                 showIcon
                 message="字段引用自动联动"
-                description="修改字段标识或删除字段时，系统会同步更新流程条件、字段权限和审批人字段引用。"
+                description="改名会同步更新引用。删除前可检查受影响的权限，并逐项确认移除条件、审批人来源和公式等配置。"
               />
             </div>
           )}
           {selectedRule && selectedField && (
-            <FieldProperties
-              key={selectedField}
-              rule={selectedRule}
-              allRules={value.rule}
-              entities={entities}
-              disabled={disabled}
-              references={refsForSelected}
-              onUpdate={(nextRule) => updateRule(selectedField, () => nextRule)}
-              onRename={(nextField) => applyRename(selectedField, nextField)}
-              onDelete={() => handleDeleteField(selectedField)}
-              onTypeChange={(nextType) => handleTypeChange(selectedField, nextType)}
-            />
+            <>
+              {formLayout && selectedFieldLayoutNode && (
+                <div className="fd-form-settings">
+                  <div className="fd-prop-item">
+                    <label className="fd-prop-label">手机列宽</label>
+                    <InputNumber
+                      min={1}
+                      max={mobileSettings.columns}
+                      precision={0}
+                      style={{ width: '100%' }}
+                      disabled={disabled}
+                      value={selectedFieldLayoutNode.mobileSpan ?? mobileSettings.columns}
+                      onChange={(next) => {
+                        if (next === null) return
+                        const mobileSpan = Math.max(
+                          1,
+                          Math.min(mobileSettings.columns, Math.round(Number(next))),
+                        )
+                        updateContainerLayout(updateLayoutNode(
+                          formLayout,
+                          selectedFieldLayoutNode.id,
+                          (node) => ({ ...node, mobileSpan }),
+                        ))
+                      }}
+                    />
+                    <div className="fd-prop-hint">
+                      当前手机布局为 {mobileSettings.columns} 列
+                    </div>
+                  </div>
+                </div>
+              )}
+              {selectedRefs.length > 0 && (
+                <Button block onClick={() => setReferencesOpen(true)}>查看字段引用</Button>
+              )}
+              <FieldProperties
+                key={selectedField}
+                rule={selectedRule}
+                allRules={value.rule}
+                entities={entities}
+                disabled={disabled}
+                references={refsForSelected}
+                onUpdate={(nextRule) => updateRule(selectedField, () => nextRule)}
+                onRename={(nextField) => applyRename(selectedField, nextField)}
+                onDelete={() => handleDeleteField(selectedField)}
+                onTypeChange={(nextType) => handleTypeChange(selectedField, nextType)}
+              />
+            </>
           )}
         </div>
       </aside>
+      <Drawer
+        title={`字段引用 · ${selectedField || ''}（${selectedRefs.length}）`}
+        open={referencesOpen && Boolean(selectedField)}
+        onClose={() => setReferencesOpen(false)}
+      >
+        {selectedRefs.map((ref, index) => (
+          <div key={index} style={{ paddingBlock: 12, borderBottom: '1px solid #eee', overflowWrap: 'anywhere' }}>
+            <strong>{ref.label}</strong>
+            {'path' in ref && <><div>{ref.detail}</div><code>{ref.path}</code></>}
+            <div>
+              <Button type="link" aria-label={`定位${ref.label}`}
+                disabled={Boolean(ref.nodeId && !onLocateReference)}
+                onClick={() => {
+                  setReferencesOpen(false)
+                  if (ref.nodeId) {
+                    onLocateReference?.(
+                      ref.nodeId,
+                      'path' in ref ? ref.path : '',
+                      selectedField || '',
+                      'property' in ref ? ref.property : undefined,
+                    )
+                  } else if ('type' in ref) {
+                    if (ref.type === 'designerRule') setRulesOpen(true)
+                    if (ref.type === 'designerFormula') {
+                      setFormulaTarget(ref.targetField || null)
+                      setFormulasOpen(true)
+                    }
+                    if (ref.type === 'displayLogic' && ref.targetField) setSelectedField(ref.targetField)
+                  }
+                }}
+              >定位配置</Button>
+            </div>
+          </div>
+        ))}
+      </Drawer>
+      <Drawer
+        open={rulesOpen}
+        width={980}
+        title="表单动态联动规则"
+        onClose={() => setRulesOpen(false)}
+      >
+        <Alert
+          type="info"
+          showIcon
+          message="规则随 form_json.designer 保存并进入实例快照"
+          description="字段变更时按连接、必填、只读、提示、赋值、清空和选项限制求值；服务端在试填、提交和审批更新时重新复算，不能通过切换条件解除实体强制约束。"
+          style={{ marginBottom: 12 }}
+        />
+        <RuleDesigner
+          mode="form"
+          fields={ruleFields}
+          rules={linkageRules}
+          onChange={(nextRules) => {
+            if (disabled) return
+            onChange({
+              ...value,
+              designer: {
+                ...(value.designer || {}),
+                schemaVersion: 1,
+                rules: nextRules,
+              },
+            })
+          }}
+        />
+      </Drawer>
+      <Drawer
+        open={formulasOpen}
+        width={1040}
+        title="表单计算公式"
+        onClose={() => setFormulasOpen(false)}
+      >
+        <Alert
+          type="info"
+          showIcon
+          message="表单公式仅作用于当前流程表单"
+          description="公式随 form_json.designer 保存并进入实例快照。目标字段在相应节点只读；已由实体公式计算的字段不能重复配置表单公式。"
+          style={{ marginBottom: 12 }}
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <span>目标字段</span>
+          <Select
+            style={{ width: 320 }}
+            value={selectedFormulaTarget}
+            disabled={disabled || formulaFields.length === 0}
+            placeholder="请选择可计算公式的字段"
+            options={formulaFields.map((field) => ({
+              value: field.field,
+              label: `${field.label} (${field.field})`,
+            }))}
+            onChange={(next) => setFormulaTarget(next)}
+          />
+          {selectedFormula && !disabled && (
+            <Button
+              danger
+              onClick={() =>
+                updateFormFormulas(
+                  formFormulas.filter((item) => item.target !== selectedFormulaTarget),
+                )
+              }
+            >
+              移除公式
+            </Button>
+          )}
+        </div>
+        {selectedFormulaField ? (
+          <FormulaEditor
+            value={formulaValue}
+            fields={formulaFields}
+            targetField={selectedFormulaField.field}
+            readOnly={disabled}
+            onChange={(next) => {
+              const normalized = {
+                ...next,
+                target: selectedFormulaField.field,
+                result_type: selectedFormulaField.type as FormulaResultType,
+                formula_version: 1,
+              }
+              const remaining = formFormulas.filter(
+                (item) => item.target !== selectedFormulaField.field,
+              )
+              updateFormFormulas(
+                normalized.expression.trim()
+                  ? [...remaining, normalized]
+                  : remaining,
+              )
+            }}
+          />
+        ) : (
+          <Alert
+            type="warning"
+            showIcon
+            message="当前表单没有支持公式的字段"
+          />
+        )}
+      </Drawer>
     </div>
   )
 }
@@ -657,6 +1773,23 @@ function FieldPreview({ rule, entities }: { rule: ProcessFormRule; entities: Ent
   const placeholder = String(props.placeholder || `请输入${getRuleTitle(rule)}`)
   const options = getRuleOptions(rule)
 
+  if (fieldType === 'divider') {
+    return (
+      <div className="fd-divider-preview">
+        <span>{getRuleTitle(rule)}</span>
+      </div>
+    )
+  }
+  if (fieldType === 'desc') {
+    return (
+      <div className="fd-desc-preview">
+        <div className="fd-desc-preview-title">{getRuleTitle(rule)}</div>
+        <div className="fd-desc-preview-body">
+          {getDescriptionContent(props, '请填写说明文字')}
+        </div>
+      </div>
+    )
+  }
   if (
     fieldType === 'input' ||
     fieldType === 'email' ||
@@ -963,7 +2096,7 @@ function FieldProperties({
     }
     modal.confirm({
       title: '修改字段标识',
-      content: `该字段被以下位置引用：${references.join('；')}。修改后将同步更新这些引用。`,
+      content: `该字段共有 ${references.length} 处引用：${references.join('；')}。修改后将同步更新这些引用。`,
       okText: '修改并同步',
       cancelText: '取消',
       onOk: () => onRename(next),
@@ -979,7 +2112,7 @@ function FieldProperties({
     }
     modal.confirm({
       title: '修改控件类型',
-      content: `该字段被以下位置引用：${references.join('；')}。修改类型后会重置不兼容的条件运算符/值与审批人字段引用。`,
+      content: `该字段共有 ${references.length} 处引用：${references.join('；')}。修改类型后会重置不兼容的条件运算符/值与审批人字段引用。`,
       okText: '修改并重置引用',
       cancelText: '取消',
       onOk: apply,
@@ -1022,8 +2155,8 @@ function FieldProperties({
   const textFormat = getRuleTextFormat(rule)
   const minLength = toValidationNumber(getRuleValidationValue(rule, ['min_length', 'min']))
   const maxLength = toValidationNumber(getRuleValidationValue(rule, ['max_length', 'max']))
-  const minValue = toValidationNumber(getRuleValidationValue(rule, ['min_value', 'min']))
-  const maxValue = toValidationNumber(getRuleValidationValue(rule, ['max_value', 'max']))
+  const minValue = decimalText(getRuleValidationValue(rule, ['min_value', 'min']))
+  const maxValue = decimalText(getRuleValidationValue(rule, ['max_value', 'max']))
   const pattern = String(getRuleValidationValue(rule, ['pattern']) ?? '')
 
   return (
@@ -1161,16 +2294,11 @@ function FieldProperties({
                   onChange={(next) => onUpdate(setRuleFixedDefaultValue(rule, next ?? ''))}
                 />
               ) : isNumberField ? (
-                <InputNumber
+                <InputNumber<string>
+                  stringMode
                   style={{ width: '100%' }}
                   aria-label="固定默认值"
-                  value={
-                    typeof fixedDefaultValue === 'number'
-                      ? fixedDefaultValue
-                      : fixedDefaultValue !== '' && Number.isFinite(Number(fixedDefaultValue))
-                        ? Number(fixedDefaultValue)
-                        : null
-                  }
+                  value={decimalText(fixedDefaultValue) ?? null}
                   onChange={(next) => onUpdate(setRuleFixedDefaultValue(rule, next ?? ''))}
                 />
               ) : (
@@ -1265,11 +2393,12 @@ function FieldProperties({
         <div className="fd-prop-grid">
           <div className="fd-prop-item">
             <label className="fd-prop-label">最小值</label>
-            <InputNumber
+            <InputNumber<string>
+              stringMode
               style={{ width: '100%' }}
               aria-label="最小值"
               placeholder="不限"
-              value={minValue}
+              value={minValue ?? null}
               onChange={(next) =>
                 onUpdate(setRuleValidationValue(rule, 'min_value', ['min'], next ?? undefined))
               }
@@ -1277,11 +2406,12 @@ function FieldProperties({
           </div>
           <div className="fd-prop-item">
             <label className="fd-prop-label">最大值</label>
-            <InputNumber
+            <InputNumber<string>
+              stringMode
               style={{ width: '100%' }}
               aria-label="最大值"
               placeholder="不限"
-              value={maxValue}
+              value={maxValue ?? null}
               onChange={(next) =>
                 onUpdate(setRuleValidationValue(rule, 'max_value', ['max'], next ?? undefined))
               }
@@ -1407,6 +2537,7 @@ function FieldProperties({
                 updateProps({
                   related_entity_id: numericId,
                   display_fields: [],
+                  ...(fieldType === 'subform' ? { subtable_config: {} } : {}),
                   formLinkConfig: numericId
                     ? {
                         relatedForm: { id: numericId, name: entity?.name || '' },
@@ -1439,6 +2570,7 @@ function FieldProperties({
                 updateProps({
                   display_fields: fields,
                   formLinkConfig: {
+                    ...(isRecord(props.formLinkConfig) ? props.formLinkConfig : {}),
                     relatedForm: { id: relatedEntityId, name: entities.find((item) => item.id === relatedEntityId)?.name || '' },
                     displayFields,
                   },
@@ -1446,6 +2578,26 @@ function FieldProperties({
               }}
             />
           </div>
+          {fieldType === 'subform' && (
+            <div className="fd-prop-item">
+              <label className="fd-prop-label">子表运行配置</label>
+              <SubtableConfigEditor
+                value={props.subtable_config}
+                fields={relatedFields}
+                disabled={disabled}
+                onChange={(next) => updateProps({ subtable_config: next })}
+              />
+              {subtableConfigIssues(props.subtable_config, relatedFields).map((issue) => (
+                <Alert
+                  key={issue}
+                  type="error"
+                  showIcon
+                  message={issue}
+                  style={{ marginTop: 8 }}
+                />
+              ))}
+            </div>
+          )}
         </>
       )}
       {fieldType === 'signature' && (
@@ -1492,7 +2644,7 @@ function FieldProperties({
           <label className="fd-prop-label">说明内容</label>
           <Input.TextArea
             rows={4}
-            value={String(props.content ?? '')}
+            value={getDescriptionContent(props)}
             placeholder="请输入说明文字"
             onChange={(event) => updateProps({ content: event.target.value })}
           />

@@ -1,17 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { App, Button, Form, Input } from 'antd'
 
-import type { EntityDetailDTO } from '../../api/entity'
+import type { EntityDetailDTO, MasterDetailChange } from '../../api/entity'
 import { fetchEntityDetail } from '../../api/entity'
 import type { FlowDefinitionDetailDTO, CreateFlowInstancePayload } from '../../api/workflow'
 import { createFlowInstance, fetchFlowStartDetail } from '../../api/workflow'
 import FieldFormItem from '../../components/fields/FieldFormItem'
-import { isFormEditableField } from '../../components/fields/types'
+import FormLayoutRenderer, {
+  type FormLayoutRendererHandle,
+} from '../../components/forms/FormLayoutRenderer'
+import { isComputedField, isFormVisibleField } from '../../components/fields/types'
 import { useLookupOptions } from '../../components/fields/useLookupOptions'
 import Icon from '../../components/icons'
+import MasterDetailEditor from '../../components/entity/MasterDetailEditor'
+import { useOperationRequestId } from '../../hooks/useOperationRequestId'
+import { useRuntimeRules } from '../../hooks/useRuntimeRules'
+import { useAuthStore } from '../../store/auth'
 import { errorMessage } from '../../utils/error'
 import { FLOW_DEFINITION_STATUS_META } from '../../utils/flowStatus'
+import { masterDetailRelationOf } from '../../utils/masterDetail'
+import { buildRuleVariables } from '../../utils/ruleVariables'
+import {
+  applyLookupWriteback,
+  baseFieldStates,
+  effectiveNodeFieldPermission,
+  lookupRecordsOf,
+  nodeFieldPermissions,
+} from '../../utils/rules/evaluate'
+import type { FormulaConfig } from '../../utils/formula'
+import {
+  mergeFormRuntimeFields,
+  resolveFormRuntimeLayout,
+} from '../../utils/process/formRuntime'
 
 interface StartFormValues {
   title?: string
@@ -24,42 +45,137 @@ export default function FlowStart() {
   const invalidId = !Number.isInteger(flowId) || flowId <= 0
   const navigate = useNavigate()
   const { message } = App.useApp()
+  const user = useAuthStore((state) => state.user)
   const [detail, setDetail] = useState<FlowDefinitionDetailDTO | null>(null)
   const [entityDetail, setEntityDetail] = useState<EntityDetailDTO | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [submitting, setSubmitting] = useState<'draft' | 'submit' | null>(null)
+  const [masterDetailChanges, setMasterDetailChanges] = useState<
+    Record<number, MasterDetailChange>
+  >({})
   const [form] = Form.useForm<StartFormValues>()
+  const formLayoutRef = useRef<FormLayoutRendererHandle>(null)
+  const operationRequestId = useOperationRequestId()
+  const loadVersion = useRef(0)
 
   const load = useCallback(async () => {
     if (invalidId) {
       setLoading(false)
       return
     }
+    const version = ++loadVersion.current
     setLoading(true)
     setLoadError('')
+    setMasterDetailChanges({})
     try {
       const result = await fetchFlowStartDetail(flowId)
+      const metadata = await fetchEntityDetail(result.definition.entity_id)
+      if (version !== loadVersion.current) return
       setDetail(result)
-      fetchEntityDetail(result.definition.entity_id)
-        .then(setEntityDetail)
-        .catch(() => setEntityDetail(null))
+      setEntityDetail(metadata)
     } catch (error) {
-      setLoadError(errorMessage(error, '加载流程失败'))
+      if (version === loadVersion.current) setLoadError(errorMessage(error, '加载流程失败'))
     } finally {
-      setLoading(false)
+      if (version === loadVersion.current) setLoading(false)
     }
   }, [flowId, invalidId])
 
   useEffect(() => {
     void load()
+    return () => { loadVersion.current++ }
   }, [load])
 
-  const fields = useMemo(
-    () => (detail?.fields || []).filter((field) => field.status === 1 && isFormEditableField(field)),
-    [detail],
+  const runtimeFields = useMemo(
+    () => mergeFormRuntimeFields(detail?.fields || [], detail?.form_json),
+    [detail?.fields, detail?.form_json],
   )
-  const lookupOptions = useLookupOptions(entityDetail?.fields, entityDetail?.relations)
+  const fields = useMemo(
+    () => runtimeFields.filter((field) => field.status === 1 && isFormVisibleField(field)),
+    [runtimeFields],
+  )
+  const fieldByCode = useMemo(
+    () => new Map(fields.map((field) => [field.field, field])),
+    [fields],
+  )
+  const formLayout = useMemo(
+    () => resolveFormRuntimeLayout(detail?.form_json),
+    [detail?.form_json],
+  )
+  const lookupState = useLookupOptions(entityDetail?.fields, entityDetail?.relations, { rules: detail?.form_json?.designer?.rules })
+  const lookupOptions = lookupState.options
+  const lookupRecords = useMemo(() => lookupRecordsOf(lookupOptions, entityDetail?.fields), [lookupOptions, entityDetail?.fields])
+  const rules = detail?.form_json?.designer?.rules || []
+  const formFormulaConfigs = useMemo<Array<{ target: string; config: FormulaConfig }>>(() => {
+    const configs: Array<{ target: string; config: FormulaConfig }> = []
+    const seen = new Set<string>()
+    const entityFields = entityDetail?.fields || detail?.fields || []
+    entityFields.forEach((field) => {
+      if (field.formula_json) {
+        configs.push({
+          target: field.field,
+          config: { ...field.formula_json, target: field.field },
+        })
+        seen.add(field.field)
+      }
+    })
+    const formFormulas = detail?.form_json?.designer?.formulas
+    if (Array.isArray(formFormulas)) {
+      formFormulas.forEach((raw) => {
+        const config = raw as FormulaConfig
+        if (config?.target && !seen.has(config.target)) {
+          configs.push({ target: config.target, config })
+          seen.add(config.target)
+        }
+      })
+    }
+    return configs
+  }, [detail?.fields, detail?.form_json, entityDetail?.fields])
+  const startNode = detail?.nodes.find(
+    (node) => node.type === 'start' || node.node_type_num === 1,
+  )
+  const startFieldPermissions = useMemo(
+    () => nodeFieldPermissions(startNode?.node_property_json),
+    [startNode?.node_property_json],
+  )
+  const baseStates = useMemo(
+    () => baseFieldStates(runtimeFields, startFieldPermissions),
+    [runtimeFields, startFieldPermissions],
+  )
+  const variables = useMemo(() => buildRuleVariables(user), [user])
+  const runtimeKey = detail
+    ? [
+        flowId,
+        detail.definition.id,
+        detail.definition.version || 0,
+        entityDetail?.entity.version || 0,
+      ].join(':')
+    : 'loading'
+  const runtimeRules = useRuntimeRules(form, {
+    fields,
+    rules,
+    baseStates,
+    triggers: ['page_load', 'field_change', 'submit'],
+    variables,
+    lookupRecords,
+    formulas: formFormulaConfigs,
+    active: Boolean(
+      detail &&
+      entityDetail &&
+      !loading &&
+      !loadError &&
+      detail.definition.status === 1,
+    ),
+    resetKey: runtimeKey,
+    onJump: (target) => navigate(target),
+  })
+  const masterDetailFields = useMemo(
+    () => (detail?.fields || []).filter(
+      (field) => field.status === 1 &&
+        masterDetailRelationOf(field, entityDetail?.relations || []),
+    ),
+    [detail?.fields, entityDetail?.relations],
+  )
 
   if (loadError || invalidId) {
     return (
@@ -71,6 +187,7 @@ export default function FlowStart() {
           <Icon name="error" size={36} />
           <p>{invalidId ? '访问地址无效' : '流程加载失败'}</p>
           <span className="v-meta">{invalidId ? '请从应用首页或任务列表进入' : loadError}</span>
+          {!invalidId && <Button onClick={() => void load()}>重新加载</Button>}
           <Button type="primary" style={{ marginTop: 8 }} onClick={() => navigate('/app/tasks')}>
             返回任务列表
           </Button>
@@ -117,11 +234,15 @@ export default function FlowStart() {
     let values: StartFormValues
     try {
       values = await form.validateFields()
+      if (formLayoutRef.current?.validateDetails() === false) return
     } catch {
+      formLayoutRef.current?.locateErrors()
       return
     }
     const data: Record<string, unknown> = {}
     for (const field of fields) {
+      if (isComputedField(field)) continue
+      if (runtimeRules.states[field.field]?.readonly) continue
       const value = values[field.field]
       if (value === undefined || value === null || value === '') {
         continue
@@ -131,7 +252,19 @@ export default function FlowStart() {
       }
       data[field.field] = value
     }
-    const payload: CreateFlowInstancePayload = { data, draft }
+    const details = Object.values(masterDetailChanges)
+    const payload: CreateFlowInstancePayload = {
+      data,
+      draft,
+    }
+    if (masterDetailFields.length > 0 || details.length > 0) {
+      payload.request_id = operationRequestId.keyFor(JSON.stringify({
+        data,
+        details,
+        draft,
+      }))
+      payload.details = details
+    }
     const title = typeof values.title === 'string' ? values.title.trim() : ''
     if (title) {
       payload.title = title
@@ -140,6 +273,7 @@ export default function FlowStart() {
     setSubmitting(draft ? 'draft' : 'submit')
     try {
       const created = await createFlowInstance(flowId, payload)
+      operationRequestId.reset()
       message.success(draft ? '草稿已保存' : '流程已提交')
       navigate(`/app/instances/${created.instance.id}`)
     } catch (error) {
@@ -181,21 +315,95 @@ export default function FlowStart() {
               <Input placeholder="留空则由系统根据记录内容生成标题" maxLength={200} />
             </Form.Item>
           </div>
-          {fields.length > 0 ? (
-            <div className="form-grid">
-              {fields.map((field) => (
-                <FieldFormItem
-                  key={field.id}
-                  field={field}
-                  options={lookupOptions[field.id]}
-                />
-              ))}
-            </div>
+          {fields.length > 0 || masterDetailFields.length > 0 ? (
+            <FormLayoutRenderer
+              ref={formLayoutRef}
+              layout={formLayout}
+              fields={fields
+                .filter((field) => runtimeRules.states[field.field]?.visible !== false)
+                .map((field) => field.field)}
+              empty={
+                <div className="v-meta">
+                  当前容器布局未放置可见字段，可联系管理员调整页面布局。
+                </div>
+              }
+              detailFields={masterDetailFields.map(field => field.field)}
+              renderField={(fieldCode) => {
+                const detailField = masterDetailFields.find(item => item.field === fieldCode)
+                if (detailField) {
+                  const field = detailField
+                  const relation = masterDetailRelationOf(
+                    field,
+                    entityDetail?.relations || [],
+                  )
+                  if (!relation) return null
+                  const permission = effectiveNodeFieldPermission(
+                    startFieldPermissions,
+                    field.field,
+                  )
+                  if (permission === 'H') return null
+                  return (
+                    <MasterDetailEditor
+                      key={relation.id}
+                      relationId={relation.id}
+                      targetEntityId={relation.target_entity_id}
+                      targetEntityName={relation.relation_name || field.label}
+                      subtable={relation.subtable_json}
+                      mode="create"
+                      disabled={permission === 'R'}
+                      onChange={(change) => setMasterDetailChanges((current) => {
+                        const next = { ...current }
+                        if (change) next[relation.id] = change
+                        else delete next[relation.id]
+                        return next
+                      })}
+                    />
+                  )
+                }
+                  const field = fieldByCode.get(fieldCode)
+                  if (!field || runtimeRules.states[field.field]?.visible === false) return null
+                  const state = runtimeRules.states[field.field]
+                  return (
+                    <FieldFormItem
+                      key={field.id}
+                      field={field}
+                      allowedOptions={state?.options}
+                      options={lookupOptions[field.id]}
+                      loading={lookupState.loading[field.id]}
+                      onLookupSearch={(keyword) => {
+                        void lookupState.search(field.id, keyword)
+                      }}
+                      required={state?.required ?? Boolean(field.validate_json?.required)}
+                      hint={state?.hint}
+                      disabled={state?.readonly || isComputedField(field)}
+                      onLookupSelect={(record) => {
+                        const relation = entityDetail?.relations.find(
+                          (item) => item.field_id === field.id,
+                        )
+                        form.setFieldsValue(applyLookupWriteback(
+                          record,
+                          relation?.writeback_json,
+                          form.getFieldsValue(true),
+                        ) as any)
+                      }}
+                    />
+                  )
+              }}
+            />
           ) : (
             <div className="v-meta">该流程绑定的表单暂无可用输入字段，可直接提交或联系管理员补充表单字段。</div>
           )}
+
         </Form>
         <div className="flow-start-actions">
+          {runtimeRules.buttonRules.map((rule) => (
+            <Button
+              key={rule.id}
+              onClick={() => runtimeRules.runButtonClick(rule.id)}
+            >
+              {rule.name || '执行页面动作'}
+            </Button>
+          ))}
           <Button onClick={() => navigate('/app/tasks')}>取消</Button>
           <Button loading={submitting === 'draft'} disabled={submitting !== null} onClick={() => void doSubmit(true)}>
             存为草稿

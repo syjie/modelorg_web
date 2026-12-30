@@ -7,6 +7,8 @@ import type {
   ProcessFormOptions,
   ProcessFormRule,
 } from '../../types/process'
+import type { DesignRule } from '../../types/rules'
+import type { FormulaConfig } from '../formula'
 import { normalizeDefaultSource, normalizeTextFormat } from '../fieldConfig'
 
 export type FormFieldType =
@@ -72,6 +74,7 @@ export type FormFieldDescriptor = {
   options: FormFieldOption[]
   rule: ProcessFormRule
   parentField?: string
+  parentFormField?: boolean
 }
 
 export const FORM_PALETTE: FormPaletteGroup[] = [
@@ -227,6 +230,66 @@ export const FORM_FIELD_TYPE_OPTIONS: Array<{ value: FormFieldType; label: strin
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+const PROCESS_SYSTEM_FIELD_KEYS = new Set([
+  'title',
+  'submitter',
+  'submitter_dept',
+  'submitter_post',
+])
+
+const SUBFORM_SCOPE_TYPES = new Set(['subform', 'masterdetail', 'formlink'])
+
+/** 流程系统字段保留在形式元数据中，不进入父实体运行态字段列表。 */
+export const isProcessSystemField = (field: string): boolean =>
+  PROCESS_SYSTEM_FIELD_KEYS.has(field)
+
+/** 从字段属性中按统一优先级读取说明展示控件的正文 */
+export const getDescriptionContent = (props: unknown, fallback = ''): string => {
+  const config = isRecord(props) ? props : {}
+  return String(config.content ?? config.description ?? config.placeholder ?? fallback)
+}
+
+/** 字段改名时同步抄送条件配置中的字段列表和值映射 */
+export const renameCopyerConditionFieldReference = (
+  config: Record<string, unknown>,
+  oldField: string,
+  newField: string,
+): Record<string, unknown> => {
+  if (!oldField || !newField || oldField === newField) return config
+  const next = { ...config }
+  if (Array.isArray(config.fields)) {
+    next.fields = config.fields.map((field) =>
+      String(field) === oldField ? newField : field,
+    )
+  }
+  if (isRecord(config.values)) {
+    const values = { ...config.values }
+    if (Object.prototype.hasOwnProperty.call(values, oldField)) {
+      values[newField] = values[oldField]
+      delete values[oldField]
+    }
+    next.values = values
+  }
+  return next
+}
+
+/** 删除字段时清理抄送条件配置中的字段列表和值映射 */
+export const removeCopyerConditionFieldReference = (
+  config: Record<string, unknown>,
+  fieldId: string,
+): Record<string, unknown> => {
+  const next = { ...config }
+  if (Array.isArray(config.fields)) {
+    next.fields = config.fields.filter((field) => String(field) !== fieldId)
+  }
+  if (isRecord(config.values)) {
+    const values = { ...config.values }
+    delete values[fieldId]
+    next.values = values
+  }
+  return next
+}
 
 export const parseMaybeJson = (value: unknown): unknown => {
   let parsed = value
@@ -616,7 +679,12 @@ export const normalizeFormJson = (formJson: unknown): ProcessFormJson => {
   } else {
     options.form = { labelWidth: 120, labelPosition: 'left' }
   }
-  return { rule, options }
+  const designer = isRecord(parsed.designer) ? { ...parsed.designer } : undefined
+  return {
+    rule,
+    options,
+    ...(designer ? { designer } : {}),
+  }
 }
 
 /** 生成唯一字段标识 */
@@ -670,6 +738,9 @@ export const createUniqueFieldKey = (type: FormFieldType, existingFields: string
 }
 
 /** 根据字段类型生成默认表单规则 */
+const newControlId = () => 'control_' + (globalThis.crypto?.randomUUID?.() ??
+  Date.now().toString(36) + Math.random().toString(36).slice(2))
+
 export const createFormRule = (
   type: FormFieldType,
   existingFields: string[],
@@ -720,6 +791,7 @@ export const createFormRule = (
     props.layoutMode = 'table'
   }
   const rule: ProcessFormRule = {
+    controlId: newControlId(),
     type: meta.ruleType,
     field,
     title: meta.defaultLabel,
@@ -792,11 +864,16 @@ export const getFormFieldDescriptors = (
 ): FormFieldDescriptor[] => {
   const result: FormFieldDescriptor[] = []
   const seen = new Set<string>()
-  const walk = (rules: ProcessFormRule[], parentField?: string) => {
+  const walk = (
+    rules: ProcessFormRule[],
+    parentField?: string,
+    parentFormScope = true,
+  ) => {
     rules.forEach((rule) => {
       const field = getRuleField(rule)
       const fieldType = resolveRuleFieldType(rule)
       const meta = FORM_FIELD_META[fieldType]
+      const parentFormField = parentFormScope && !isProcessSystemField(field)
       if (field && (options.includeNonData || meta.dataField) && !seen.has(field)) {
         seen.add(field)
         result.push({
@@ -807,10 +884,17 @@ export const getFormFieldDescriptors = (
           options: getRuleOptions(rule),
           rule,
           ...(parentField ? { parentField } : {}),
+          ...(parentFormField ? { parentFormField: true } : {}),
         })
       }
       if (Array.isArray(rule.children) && rule.children.length) {
-        walk(rule.children, field || parentField)
+        const props = isRecord(rule.props) ? rule.props : {}
+        const designType = String(props.formFieldType ?? rule.type ?? '').trim().toLowerCase()
+        walk(
+          rule.children,
+          field || parentField,
+          parentFormField && !SUBFORM_SCOPE_TYPES.has(designType),
+        )
       }
     })
   }
@@ -831,78 +915,268 @@ export const collectAllFieldKeys = (rules: ProcessFormRule[]): string[] => {
   return keys
 }
 
-/** 校验表单设计，返回错误文案列表 */
-export const validateFormJson = (formJson: ProcessFormJson): string[] => {
-  const errors: string[] = []
+/** 收集目标字段及其递归后代的字段标识。 */
+export const collectFieldSubtreeKeys = (
+  rules: ProcessFormRule[],
+  targetField: string,
+): string[] => {
+  const find = (list: ProcessFormRule[]): ProcessFormRule | null => {
+    for (const rule of list) {
+      if (getRuleField(rule) === targetField) return rule
+      if (rule.children?.length) {
+        const child = find(rule.children)
+        if (child) return child
+      }
+    }
+    return null
+  }
+  const target = find(rules)
+  return target ? collectAllFieldKeys([target]) : []
+}
+
+export interface FormDesignValidationFinding {
+  message: string
+  field?: string
+  path: string
+}
+
+/** 校验表单设计，并保留可定位的字段和结构路径。 */
+export const inspectFormJson = (
+  formJson: ProcessFormJson,
+): FormDesignValidationFinding[] => {
+  const findings: FormDesignValidationFinding[] = []
   const seen = new Set<string>()
-  const walk = (rules: ProcessFormRule[], parentField?: string) => {
+  const walk = (
+    rules: ProcessFormRule[],
+    parentField?: string,
+    parentPath = 'form_json.rule',
+  ) => {
     rules.forEach((rule, index) => {
+      const path = `${parentPath}[${index}]`
       const title = getRuleTitle(rule) || `字段 ${index + 1}`
       const field = getRuleField(rule)
+      const push = (message: string) => {
+        findings.push({ message, field: field || undefined, path })
+      }
       const fieldType = resolveRuleFieldType(rule)
       if (!field) {
-        errors.push(`「${title}」字段标识不能为空`)
+        push(`「${title}」字段标识不能为空`)
       } else if (!/^[a-z][a-z0-9_]{1,63}$/.test(field)) {
-        errors.push(`「${title}」字段标识不合法：需小写字母开头，仅允许小写字母、数字、下划线，2-64 位`)
+        push(`「${title}」字段标识不合法：需小写字母开头，仅允许小写字母、数字、下划线，2-64 位`)
       } else if (seen.has(field)) {
-        errors.push(`字段标识「${field}」重复`)
+        push(`字段标识「${field}」重复`)
       } else {
         seen.add(field)
       }
       if (fieldType !== 'divider' && fieldType !== 'desc' && !String(rule.title ?? '').trim()) {
-        errors.push(`第 ${index + 1} 个字段的标题不能为空`)
+        push(`第 ${index + 1} 个字段的标题不能为空`)
       }
       if (FORM_FIELD_META[fieldType].hasOptions) {
         const options = getRuleOptions(rule)
         if (options.length < 2) {
-          errors.push(`「${title}」至少需要配置 2 个选项`)
+          push(`「${title}」至少需要配置 2 个选项`)
         }
         const optionValues = options.map((item) => item.value)
         if (new Set(optionValues).size !== optionValues.length) {
-          errors.push(`「${title}」存在重复的选项值`)
+          push(`「${title}」存在重复的选项值`)
         }
         if (options.some((item) => !item.label.trim())) {
-          errors.push(`「${title}」的选项名称不能为空`)
+          push(`「${title}」的选项名称不能为空`)
         }
       }
       if (rule.children?.length) {
-        walk(rule.children, parentField || field)
+        walk(rule.children, parentField || field, `${path}.children`)
       }
     })
   }
   walk(formJson.rule)
-  return errors
+  return findings
 }
+
+/** 校验表单设计，返回错误文案列表 */
+export const validateFormJson = (formJson: ProcessFormJson): string[] =>
+  inspectFormJson(formJson).map((finding) => finding.message)
 
 const isNonDataField = (type: string) => !FORM_FIELD_META[type as FormFieldType]?.dataField
 
-/** 检查表单规则中显示逻辑对目标字段的引用 */
+const inlineBindings = [
+  ['displayLogic', '显示逻辑'],
+  ['formula', '内嵌公式'],
+  ['dataLinkConfig', '数据联动'],
+] as const
+const inlineFieldKeys = new Set([
+  'field', 'fieldId', 'field_id', 'sourceField', 'targetField', 'targetFieldId', 'sourceFieldId',
+  'source_field', 'source_field_id', 'target_field', 'target_field_id',
+])
+
+/** 仅解析表达式与标识符属性，保留同名的标签、常量与操作符。 */
 const scanDisplayLogicReferences = (
   value: unknown,
   targetField: string,
+  key: string,
 ): boolean => {
   if (Array.isArray(value)) {
-    return value.some((item) => scanDisplayLogicReferences(item, targetField))
+    return value.some((item) => scanDisplayLogicReferences(item, targetField, key))
+  }
+  if (typeof value === 'string') {
+    if (inlineFieldKeys.has(key)) return value === targetField
+    return (key === 'formula' || key === 'expression') && formulaReferencesField(value, targetField)
   }
   if (!isRecord(value)) return false
-  for (const [key, child] of Object.entries(value)) {
-    if (
-      ['field', 'fieldId', 'field_id', 'sourceField', 'targetField', 'targetFieldId', 'sourceFieldId'].includes(key) &&
-      String(child ?? '') === targetField
-    ) {
-      return true
-    }
-    if (scanDisplayLogicReferences(child, targetField)) return true
-  }
-  return false
+  return Object.entries(value).some(([childKey, child]) =>
+    scanDisplayLogicReferences(child, targetField, childKey))
 }
 
 export type FieldReference = {
-  type: 'condition' | 'permission' | 'displayLogic' | 'legacyCondition'
+  type:
+    | 'condition'
+    | 'permission'
+    | 'displayLogic'
+    | 'legacyCondition'
+    | 'designerRule'
+    | 'designerFormula'
   nodeId?: string
+  targetField?: string
   nodeName: string
   label: string
 }
+
+const CURRENT_FORM_REFERENCE_KEYS = new Set([
+  'field',
+  'fieldId',
+  'field_id',
+  'fieldKey',
+  'right_field',
+  'rightField',
+  'left_field',
+  'leftField',
+  'target',
+  'lookup_field',
+  'lookupField',
+])
+
+const isFormulaIdentifierStart = (char: string) =>
+  /[A-Za-z_\u4e00-\u9fa5]/.test(char)
+
+const isFormulaIdentifierPart = (char: string) =>
+  /[A-Za-z0-9_\u4e00-\u9fa5]/.test(char)
+
+export const scanFormulaIdentifiers = (
+  expression: string,
+  visit: (word: string, start: number, end: number, isCall: boolean) => void,
+) => {
+  let index = 0
+  while (index < expression.length) {
+    const char = expression[index]
+    if (char === '"' || char === "'") {
+      const quote = char
+      index += 1
+      while (index < expression.length) {
+        if (expression[index] === '\\') {
+          index += 2
+          continue
+        }
+        if (expression[index] === quote) {
+          index += 1
+          break
+        }
+        index += 1
+      }
+      continue
+    }
+    if (!isFormulaIdentifierStart(char)) {
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    while (index < expression.length && isFormulaIdentifierPart(expression[index])) {
+      index += 1
+    }
+    const word = expression.slice(start, index)
+    let lookahead = index
+    while (lookahead < expression.length && /\s/.test(expression[lookahead])) {
+      lookahead += 1
+    }
+    visit(word, start, index, expression[lookahead] === '(')
+  }
+}
+
+const formulaReferencesField = (expression: unknown, targetField: string): boolean => {
+  if (typeof expression !== 'string' || !expression || !targetField) return false
+  let found = false
+  scanFormulaIdentifiers(expression, (word, _start, _end, isCall) => {
+    if (!isCall && word === targetField) found = true
+  })
+  return found
+}
+
+const replaceFormulaField = (
+  expression: string,
+  oldField: string,
+  newField: string,
+): string => {
+  const replacements: Array<{ start: number; end: number; value: string }> = []
+  scanFormulaIdentifiers(expression, (word, start, end, isCall) => {
+    if (!isCall && word === oldField) {
+      replacements.push({ start, end, value: newField })
+    }
+  })
+  if (!replacements.length) return expression
+  let result = ''
+  let cursor = 0
+  replacements.forEach((item) => {
+    result += expression.slice(cursor, item.start) + item.value
+    cursor = item.end
+  })
+  return result + expression.slice(cursor)
+}
+
+const referencesCurrentFormField = (value: unknown, targetField: string): boolean => {
+  if (Array.isArray(value)) {
+    return value.some((item) => referencesCurrentFormField(item, targetField))
+  }
+  if (!isRecord(value)) return false
+  return Object.entries(value).some(([key, child]) =>
+    (CURRENT_FORM_REFERENCE_KEYS.has(key) && String(child ?? '') === targetField) ||
+    referencesCurrentFormField(child, targetField),
+  )
+}
+
+const rewriteCurrentFormFieldReferences = (
+  value: unknown,
+  oldField: string,
+  newField: string,
+): unknown => {
+  if (Array.isArray(value)) {
+    return value.map((item) =>
+      rewriteCurrentFormFieldReferences(item, oldField, newField),
+    )
+  }
+  if (!isRecord(value)) return value
+  const next: Record<string, unknown> = {}
+  Object.entries(value).forEach(([key, child]) => {
+    if (
+      CURRENT_FORM_REFERENCE_KEYS.has(key) &&
+      String(child ?? '') === oldField
+    ) {
+      next[key] = newField
+    } else {
+      next[key] = rewriteCurrentFormFieldReferences(child, oldField, newField)
+    }
+  })
+  return next
+}
+
+const designerRules = (formJson: ProcessFormJson): DesignRule[] =>
+  Array.isArray(formJson.designer?.rules)
+    ? (formJson.designer.rules as DesignRule[])
+    : []
+
+const designerFormulas = (formJson: ProcessFormJson): FormulaConfig[] =>
+  Array.isArray(formJson.designer?.formulas)
+    ? (formJson.designer.formulas as FormulaConfig[])
+    : []
 
 /** 查找流程定义与表单中某字段的全部引用 */
 export const findFieldReferences = (
@@ -957,6 +1231,26 @@ export const findFieldReferences = (
         label: `节点「${nodeName}」审批人字段引用`,
       })
     }
+    const copyerConfig = isRecord(prop.copyerConditionConfig)
+      ? prop.copyerConditionConfig
+      : null
+    const copyerFields = copyerConfig && Array.isArray(copyerConfig.fields)
+      ? copyerConfig.fields
+      : []
+    const hasCopyerField = copyerFields.some((field) => String(field) === targetField)
+    const hasCopyerValue = Boolean(
+      copyerConfig &&
+      isRecord(copyerConfig.values) &&
+      Object.prototype.hasOwnProperty.call(copyerConfig.values, targetField),
+    )
+    if (copyerConfig && (hasCopyerField || hasCopyerValue)) {
+      refs.push({
+        type: 'condition',
+        nodeId: node.nodeId,
+        nodeName,
+        label: `抄送节点「${nodeName}」的字段条件`,
+      })
+    }
     const legacyCondition = isRecord(node.condition_json) ? node.condition_json : null
     if (legacyCondition && String(legacyCondition.field ?? '') === targetField) {
       refs.push({
@@ -971,21 +1265,42 @@ export const findFieldReferences = (
   const walkRules = (rules: ProcessFormRule[]) => {
     rules.forEach((rule) => {
       const props = isRecord(rule.props) ? rule.props : {}
-      if (
-        scanDisplayLogicReferences(props.displayLogic, targetField) ||
-        scanDisplayLogicReferences(props.formula, targetField) ||
-        scanDisplayLogicReferences(props.dataLinkConfig, targetField)
-      ) {
+      for (const [key, label] of inlineBindings) {
+        if (!scanDisplayLogicReferences(props[key], targetField, key)) continue
         refs.push({
           type: 'displayLogic',
+          targetField: getRuleField(rule),
           nodeName: getRuleTitle(rule),
-          label: `字段「${getRuleTitle(rule)}」的显示逻辑/公式`,
+          label: `字段「${getRuleTitle(rule)}」的${label}`,
         })
       }
       if (rule.children?.length) walkRules(rule.children)
     })
   }
   walkRules(formJson.rule)
+  designerRules(formJson).forEach((rule) => {
+    if (!isRecord(rule)) return
+    if (referencesCurrentFormField(rule.when, targetField) ||
+      referencesCurrentFormField(rule.then, targetField) ||
+      referencesCurrentFormField(rule.else, targetField)) {
+      refs.push({
+        type: 'designerRule',
+        nodeName: String(rule.name || rule.id || '未命名规则'),
+        label: `联动规则「${String(rule.name || rule.id || '未命名规则')}」`,
+      })
+    }
+  })
+  designerFormulas(formJson).forEach((config) => {
+    if (String(config.target ?? '') === targetField ||
+      formulaReferencesField(config.expression, targetField)) {
+      refs.push({
+        type: 'designerFormula',
+        targetField: config.target,
+        nodeName: String(config.name || config.target || '未命名公式'),
+        label: `表单公式「${String(config.name || config.target || '未命名公式')}」`,
+      })
+    }
+  })
   return refs
 }
 
@@ -1016,6 +1331,13 @@ export const renameFieldReferences = (
           : perm,
       )
     }
+    if (isRecord(prop.copyerConditionConfig)) {
+      prop.copyerConditionConfig = renameCopyerConditionFieldReference(
+        prop.copyerConditionConfig,
+        oldField,
+        newField,
+      )
+    }
     const legacy = isRecord(node.condition_json) ? { ...node.condition_json } : null
     if (legacy && String(legacy.field ?? '') === oldField) {
       legacy.field = newField
@@ -1026,38 +1348,103 @@ export const renameFieldReferences = (
       nodeProperty: prop,
     }
   })
-  const rewriteLogic = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(rewriteLogic)
+  const rewriteLogic = (value: unknown, key: string): unknown => {
+    if (Array.isArray(value)) return value.map((item) => rewriteLogic(item, key))
+    if (typeof value === 'string') {
+      if (key === 'formula' || key === 'expression') return replaceFormulaField(value, oldField, newField)
+      return inlineFieldKeys.has(key) && value === oldField ? newField : value
+    }
     if (!isRecord(value)) return value
-    const next: Record<string, unknown> = {}
-    Object.entries(value).forEach(([key, child]) => {
-      if (
-        ['field', 'fieldId', 'field_id', 'sourceField', 'targetField', 'targetFieldId', 'sourceFieldId'].includes(key) &&
-        String(child ?? '') === oldField
-      ) {
-        next[key] = newField
-      } else {
-        next[key] = rewriteLogic(child)
-      }
-    })
-    return next
+    return Object.fromEntries(Object.entries(value).map(([childKey, child]) =>
+      [childKey, rewriteLogic(child, childKey)]))
   }
   const rewriteRules = (rules: ProcessFormRule[]): ProcessFormRule[] =>
     rules.map((rule) => {
       const props = isRecord(rule.props) ? { ...rule.props } : {}
-      if (props.displayLogic) props.displayLogic = rewriteLogic(props.displayLogic)
-      if (props.formula) props.formula = rewriteLogic(props.formula)
-      if (props.dataLinkConfig) props.dataLinkConfig = rewriteLogic(props.dataLinkConfig)
+      for (const [key] of inlineBindings) {
+        if (props[key] !== undefined) props[key] = rewriteLogic(props[key], key)
+      }
       return {
         ...rule,
         props,
         ...(rule.children ? { children: rewriteRules(rule.children) } : {}),
       }
     })
+  const nextDesignerRules = designerRules(formJson).map((rule) =>
+    rewriteCurrentFormFieldReferences(
+      rule,
+      oldField,
+      newField,
+    ) as DesignRule,
+  )
+  const nextDesignerFormulas = designerFormulas(formJson).map((config) => ({
+    ...config,
+    target:
+      String(config.target ?? '') === oldField ? newField : config.target,
+    expression:
+      typeof config.expression === 'string'
+        ? replaceFormulaField(config.expression, oldField, newField)
+        : config.expression,
+  }))
   return {
-    formJson: { ...formJson, rule: rewriteRules(formJson.rule) },
+    formJson: {
+      ...formJson,
+      rule: rewriteRules(formJson.rule),
+      ...(formJson.designer
+        ? {
+            designer: {
+              ...formJson.designer,
+              ...(Array.isArray(formJson.designer.rules)
+                ? { rules: nextDesignerRules }
+                : {}),
+              ...(Array.isArray(formJson.designer.formulas)
+                ? { formulas: nextDesignerFormulas }
+                : {}),
+            },
+          }
+        : {}),
+    },
     flowJson: nextFlowJson,
   }
+}
+
+/** 删除字段后移除其表单联动规则和公式，防止留下悬空引用。 */
+export const removeFieldDesignerReferences = (
+  formJson: ProcessFormJson,
+  targetField: string,
+): ProcessFormJson => {
+  const cleanRuleProps = (rules: ProcessFormRule[]): ProcessFormRule[] =>
+    rules.map((rule) => {
+      const props = isRecord(rule.props) ? { ...rule.props } : {}
+      let changed = false
+      inlineBindings.forEach(([key]) => {
+        if (scanDisplayLogicReferences(props[key], targetField, key)) {
+          delete props[key]
+          changed = true
+        }
+      })
+      return {
+        ...rule,
+        ...(changed ? { props } : {}),
+        ...(rule.children ? { children: cleanRuleProps(rule.children) } : {}),
+      }
+    })
+  const cleanedRules = cleanRuleProps(formJson.rule)
+  if (!formJson.designer) return { ...formJson, rule: cleanedRules }
+  const designer = { ...formJson.designer }
+  if (Array.isArray(formJson.designer.rules)) {
+    designer.rules = designerRules(formJson).filter(
+      (rule) => !referencesCurrentFormField(rule, targetField),
+    )
+  }
+  if (Array.isArray(formJson.designer.formulas)) {
+    designer.formulas = designerFormulas(formJson).filter(
+      (config) =>
+        String(config.target ?? '') !== targetField &&
+        !formulaReferencesField(config.expression, targetField),
+    )
+  }
+  return { ...formJson, rule: cleanedRules, designer }
 }
 
 /** 删除字段后清理流程条件、字段权限等引用 */
@@ -1080,6 +1467,12 @@ export const removeFieldReferences = (
         (perm) => String(perm.fieldId ?? perm.field_id ?? perm.field ?? '') !== targetField,
       )
     }
+    if (isRecord(prop.copyerConditionConfig)) {
+      prop.copyerConditionConfig = removeCopyerConditionFieldReference(
+        prop.copyerConditionConfig,
+        targetField,
+      )
+    }
     const legacy = isRecord(node.condition_json) ? { ...node.condition_json } : null
     if (legacy && String(legacy.field ?? '') === targetField) {
       legacy.field = ''
@@ -1091,33 +1484,54 @@ export const removeFieldReferences = (
     }
   })
 
+/** 字段复制时返回新旧字段映射，供容器布局同步重映射。 */
+export const duplicateFormRuleTree = (
+  rule: ProcessFormRule,
+  existingFields: string[],
+): { rule: ProcessFormRule; fieldMap: Map<string, string> } => {
+  const used = new Set(existingFields)
+  const fieldMap = new Map<string, string>()
+  const duplicate = (current: ProcessFormRule): ProcessFormRule => {
+    const fieldType = resolveRuleFieldType(current)
+    const nextField = createUniqueFieldKey(fieldType, Array.from(used))
+    used.add(nextField)
+    const oldField = getRuleField(current)
+    if (oldField) fieldMap.set(oldField, nextField)
+    const props = isRecord(current.props) ? { ...current.props } : {}
+    if (Array.isArray(props.options)) {
+      props.options = props.options.map((item) => (isRecord(item) ? { ...item } : item))
+    }
+    return {
+      ...current,
+      controlId: newControlId(),
+      field: nextField,
+      title: `${getRuleTitle(current)} 副本`,
+      props,
+      validate: Array.isArray(current.validate)
+        ? current.validate.map((item) => ({ ...item }))
+        : [],
+      ...(current.children
+        ? { children: current.children.map((child) => duplicate(child)) }
+        : {}),
+    }
+  }
+  let copied: ProcessFormJson = { rule: [duplicate(structuredClone(rule))], options: {} }
+  for (const [oldField, newField] of fieldMap) {
+    copied = renameFieldReferences(copied, [], oldField, newField).formJson
+  }
+  return { rule: copied.rule[0], fieldMap }
+}
+
 /** 字段复制时复制其显示逻辑但不复制业务关联，并确保字段标识唯一 */
 export const duplicateFormRule = (
   rule: ProcessFormRule,
   existingFields: string[],
-): ProcessFormRule => {
-  const fieldType = resolveRuleFieldType(rule)
-  const nextField = createUniqueFieldKey(fieldType, existingFields)
-  const props = isRecord(rule.props) ? { ...rule.props } : {}
-  if (Array.isArray(props.options)) {
-    props.options = props.options.map((item) => (isRecord(item) ? { ...item } : item))
-  }
-  return {
-    ...rule,
-    field: nextField,
-    title: `${getRuleTitle(rule)} 副本`,
-    props,
-    validate: Array.isArray(rule.validate) ? rule.validate.map((item) => ({ ...item })) : [],
-    ...(rule.children
-      ? { children: rule.children.map((child) => duplicateFormRule(child, existingFields)) }
-      : {}),
-  }
-}
+): ProcessFormRule => duplicateFormRuleTree(rule, existingFields).rule
 
 export const getFieldSummary = (rule: ProcessFormRule): string => {
   const fieldType = resolveRuleFieldType(rule)
   if (fieldType === 'divider' || fieldType === 'desc') {
-    return String(rule.props?.content ?? rule.props?.placeholder ?? '')
+    return getDescriptionContent(rule.props)
   }
   if (FORM_FIELD_META[fieldType].hasOptions) {
     const options = getRuleOptions(rule)
