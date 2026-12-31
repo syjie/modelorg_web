@@ -1,6 +1,20 @@
-# ModelOrg Web（React）
+# ModelOrg Web
 
-全新系统前端：React 18 + Vite + TypeScript + antd。
+ModelOrg 是一套可配置的组织业务系统：通过实体设计器定义业务对象与字段，
+通过流程设计器编排审批流程，发布后即可在应用端运行，无需为每个业务单独开发。
+本仓库是前端应用，后端见 [modelorg_api](https://github.com/syjie/modelorg_api)。
+
+## 功能
+
+- **应用端**：工作台、待办、我发起的流程、站内消息、个人设置
+- **实体运行页**：记录列表/详情/新增编辑、导入导出、附件、行内编辑
+- **流程运行**：发起、审批、实例详情
+- **管理端**（仅超级管理员）：实体设计器、流程设计器、用户/部门/角色/菜单管理、审计日志
+- **三级导航**：大模块 / 子模块 / 页面，按角色授权动态生成菜单
+
+## 技术栈
+
+React 18 + Vite + TypeScript + antd。
 
 ## 本地启动
 
@@ -63,3 +77,8 @@ src/components/fields  共用字段组件（FieldInput / FieldValue / InlineEdit
 - 个人设置 `/app/settings`：展示账户信息与修改密码；超管从这里进入管理端。首次登录需改密时自动进入该页。
 - 旧地址 `/entity*`、`/flows*`、`/system*`、`/tasks`、`/instances/*`、`/messages`、`/settings`
   保留兼容跳转。
+
+## 开源协议
+
+本项目采用 [MIT 协议](LICENSE) 开源。
+
