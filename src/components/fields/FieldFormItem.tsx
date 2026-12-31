@@ -1,7 +1,9 @@
 import { Form } from 'antd'
+import type { LookupChangeHandler } from '../../hooks/useLookupProtection'
 import type { Rule } from 'antd/es/form'
 
 import type { EntityFieldDTO } from '../../api/entity'
+import { managedTemporal, temporalDate, temporalBound } from '../../utils/temporalComponent'
 import { compareDecimalText, decimalText } from '../../utils/decimal'
 import FieldInput from './FieldInput'
 import type { OptionItem } from './useOptions'
@@ -12,12 +14,17 @@ export interface FieldFormItemProps {
   options?: OptionItem[]
   allowedOptions?: string[]
   disabled?: boolean
+  previewOnly?: boolean
+  instanceId?: number
   label?: string
   required?: boolean
   hint?: string
   loading?: boolean
   onLookupSearch?: (keyword: string) => void
+  onLookupMore?: () => void
+  lookupHasMore?: boolean
   onLookupSelect?: (record: Record<string, unknown>) => void
+  onLookupChange?: LookupChangeHandler
 }
 
 // FieldFormItem 将运行时 FieldInput 接入 antd Form（处理 switch 的 checked 契约）。
@@ -26,12 +33,17 @@ export default function FieldFormItem({
   options,
   allowedOptions,
   disabled,
+  previewOnly,
+  instanceId,
   label,
   required,
   hint,
   loading,
   onLookupSearch,
+  onLookupMore,
+  lookupHasMore,
   onLookupSelect,
+  onLookupChange,
 }: FieldFormItemProps) {
   const effectiveRequired = required ?? !!field.validate_json?.required
   const fieldType = runtimeFieldType(field)
@@ -40,6 +52,7 @@ export default function FieldFormItem({
       <Form.Item
         name={field.field}
         label={label ?? field.label}
+        tooltip={typeof field.props_json?.help === 'string' ? field.props_json.help || undefined : undefined}
         required={effectiveRequired}
         rules={buildFieldRules(field, effectiveRequired, allowedOptions)}
         valuePropName={fieldType === 'switch' ? 'checked' : 'value'}
@@ -49,9 +62,14 @@ export default function FieldFormItem({
           options={options}
           allowedOptions={allowedOptions}
           disabled={disabled}
+          previewOnly={previewOnly}
+          instanceId={instanceId}
           loading={loading}
           onLookupSearch={onLookupSearch}
+          onLookupMore={onLookupMore}
+          lookupHasMore={lookupHasMore}
           onLookupSelect={onLookupSelect}
+          onLookupChange={onLookupChange}
         />
       </Form.Item>
       {hint && (
@@ -71,9 +89,14 @@ function FieldInputBridge({
   options,
   allowedOptions,
   disabled,
+  previewOnly,
+  instanceId,
   loading,
   onLookupSearch,
+  onLookupMore,
+  lookupHasMore,
   onLookupSelect,
+  onLookupChange,
 }: {
   field: EntityFieldDTO
   value?: unknown
@@ -82,27 +105,53 @@ function FieldInputBridge({
   options?: OptionItem[]
   allowedOptions?: string[]
   disabled?: boolean
+  previewOnly?: boolean
+  instanceId?: number
   loading?: boolean
   onLookupSearch?: (keyword: string) => void
+  onLookupMore?: () => void
+  lookupHasMore?: boolean
   onLookupSelect?: (record: Record<string, unknown>) => void
+  onLookupChange?: LookupChangeHandler
 }) {
   return (
     <FieldInput
       field={field}
+      placeholder={typeof field.props_json?.placeholder === 'string' ? field.props_json.placeholder : field.props_json?.designer_component ? '请输入' + field.label : undefined}
       value={runtimeFieldType(field) === 'switch' ? checked : value}
       onChange={(next) => onChange?.(next)}
       options={options}
       allowedOptions={allowedOptions}
       disabled={disabled}
+      previewOnly={previewOnly}
+      instanceId={instanceId}
       loading={loading}
       onLookupSearch={onLookupSearch}
+      onLookupMore={onLookupMore}
+      lookupHasMore={lookupHasMore}
       onLookupSelect={onLookupSelect}
+      onLookupChange={onLookupChange}
     />
   )
 }
 
 function buildFieldRules(field: EntityFieldDTO, required: boolean, allowedOptions?: string[]): Rule[] {
   const rules: Rule[] = []
+  if (managedTemporal(field) && (field.validate_json?.temporal_min || field.validate_json?.temporal_max)) {
+    rules.push(({ getFieldsValue }) => ({
+      validator: async (_, value: unknown) => {
+        if (value == null || value === '') return
+        const values = getFieldsValue(true)
+        const min = temporalBound(field, 'temporal_min', values)
+        const max = temporalBound(field, 'temporal_max', values)
+        const kind = field.type === 'datetimerange' ? field.props_json?.range_mode === 'date' ? 'date' : 'datetime' : field.type
+        for (const item of Array.isArray(value) ? value : [value]) {
+          const parsed = temporalDate(item, kind)
+          if (parsed && (min && parsed.isBefore(min) || max && parsed.isAfter(max))) throw new Error('超出允许的日期时间范围')
+        }
+      },
+    }))
+  }
   const validate = field.validate_json || {}
   const type = runtimeFieldType(field)
 
@@ -133,12 +182,22 @@ function buildFieldRules(field: EntityFieldDTO, required: boolean, allowedOption
   if (type === 'email' || validate.format === 'email') {
     rules.push({ type: 'email', message: '请输入正确的邮箱地址' })
   } else if (type === 'url' || validate.format === 'url') {
-    rules.push({ type: 'url', message: '请输入正确的网址' })
+    rules.push({ validator: async (_, value: unknown) => {
+      if (value == null || value === '') return
+      const text = String(value).trim()
+      const raw = field.props_json?.designer_component === 'url' && !text.includes(':') ? 'https://' + text : text
+      try {
+        const parsed = new URL(raw)
+        if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) throw new Error()
+      } catch { throw new Error('请输入正确的网址') }
+    } })
   } else if (type === 'phone' || (type === 'input' && validate.format === 'phone')) {
     rules.push({ pattern: /^1[3-9]\d{9}$/, message: '请输入正确的手机号' })
   } else if (type === 'telephone') {
     rules.push({
-      pattern: /^[0-9+\-() ]{6,20}$/,
+      validator: async (_, value: unknown) => {
+        if (value && (!/^[0-9+\-() ]{6,20}$/.test(String(value)) || (String(value).match(/[0-9]/g)?.length || 0) < 6)) throw new Error('请输入正确的联系电话')
+      },
       message: '请输入正确的联系电话',
     })
   }
@@ -150,6 +209,15 @@ function buildFieldRules(field: EntityFieldDTO, required: boolean, allowedOption
     }
   }
 
+  const minItems = toFiniteNumber(validate.min_items)
+  const maxItems = toFiniteNumber(validate.max_items)
+  if (minItems !== undefined || maxItems !== undefined) {
+    rules.push({ validator: async (_, value: unknown) => {
+      const count = Array.isArray(value) ? value.length : 0
+      if (minItems !== undefined && count < minItems) throw new Error(`至少选择 ${minItems} 项`)
+      if (maxItems !== undefined && maxItems > 0 && count > maxItems) throw new Error(`最多选择 ${maxItems} 项`)
+    } })
+  }
   const minValue = decimalText(validate.min_value)
   if (minValue !== undefined) {
     rules.push({

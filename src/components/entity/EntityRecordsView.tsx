@@ -1,3 +1,5 @@
+import LookupLiveReference, { LookupReferenceDisplay, referenceValue } from '../fields/LookupLiveReference'
+import useLookupProtection from '../../hooks/useLookupProtection'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
@@ -15,6 +17,7 @@ import {
   Spin,
   Table,
   Tag,
+  Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
@@ -60,6 +63,8 @@ import InlineEditableCell from '../fields/InlineEditableCell'
 import { isComputedField, isInlineEditableField } from '../fields/types'
 import { useLookupOptions, type LookupOptionsHandle } from '../fields/useLookupOptions'
 import Icon from '../icons'
+import FormLayoutRenderer, { type FormLayoutRendererHandle } from '../forms/FormLayoutRenderer'
+import { parseFormLayout } from '../../utils/process/formLayout'
 import { useRuntimeRules } from '../../hooks/useRuntimeRules'
 import { useAuthStore } from '../../store/auth'
 import { saveBlob } from '../../utils/download'
@@ -76,6 +81,7 @@ import {
   masterDetailRelationOf,
 } from '../../utils/masterDetail'
 import { configuredLayoutFields } from '../../utils/entityLayout'
+import { entityInitialValues } from '../../utils/entityDefaults'
 import { TITLE_FIELD } from './recordField'
 
 interface ResolvedFieldEntry {
@@ -100,12 +106,18 @@ const COLUMN_WIDTH: Record<LayoutFieldDTO['width'], number> = {
   full: 240,
   half: 180,
   third: 140,
+  quarter: 120,
+  twoThirds: 280,
+  threeQuarters: 320,
 }
 
 const FORM_GRID_SPAN: Record<LayoutFieldDTO['width'], number> = {
   full: 24,
   half: 12,
   third: 8,
+  quarter: 6,
+  twoThirds: 16,
+  threeQuarters: 18,
 }
 
 function enabledFieldsOf(fields: EntityFieldDTO[]): EntityFieldDTO[] {
@@ -276,9 +288,8 @@ export default function EntityRecordsView({
   const enabledFields = useMemo(() => enabledFieldsOf(detail.fields), [detail.fields])
   const defaultSort = useMemo(() => {
     const configured = configuredLayoutFields(listLayout) || []
-    const item = configured.find((entry) => entry.visible && entry.defaultSort)
-    if (!item) return undefined
-    return `${item.defaultSort === 'desc' ? '-' : ''}${item.field}`
+    const sorts = configured.filter(entry => entry.visible && entry.defaultSort).map(item => `${item.defaultSort === 'desc' ? '-' : ''}${item.field}`)
+    return sorts.length ? sorts.join(',') : undefined
   }, [listLayout])
   const lookupState = useLookupOptions(detail.fields, detail.relations)
   const lookupOptions = lookupState.options
@@ -495,7 +506,7 @@ export default function EntityRecordsView({
             onSaved={() => void reload()}
           />
         ) : (
-          <FieldValue field={field} value={row[field.field]} />
+          <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />
         ),
     })),
     { title: '创建人', dataIndex: 'create_uid', width: 90 },
@@ -918,7 +929,7 @@ function EntityKanbanBoard({
                       ) : field.type === 'lookup' ? (
                         String(row[`${field.field}_title`] || '受限')
                       ) : (
-                        <FieldValue field={field} value={row[field.field]} />
+                        <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />
                       )}
                     </div>
                   ))}
@@ -1118,6 +1129,7 @@ function RecordCreateDrawer({
   const navigate = useNavigate()
   const user = useAuthStore((state) => state.user)
   const [form] = Form.useForm()
+  const protectLookup = useLookupProtection(open ? detail.entity.id : 'closed')
   const [saving, setSaving] = useState(false)
   const [masterDetailChanges, setMasterDetailChanges] = useState<
     Record<number, MasterDetailChange>
@@ -1178,6 +1190,7 @@ function RecordCreateDrawer({
   useEffect(() => {
     if (open) {
       form.resetFields()
+      form.setFieldsValue(entityInitialValues(fields, user))
       setMasterDetailChanges({})
       operationRequestId.reset()
       runtimeRules.resetButtonState()
@@ -1189,6 +1202,7 @@ function RecordCreateDrawer({
     try {
       values = await form.validateFields()
     } catch {
+      treeRef.current?.locateErrors()
       return
     }
     const isEmptyValue = (value: unknown): boolean =>
@@ -1206,7 +1220,7 @@ function RecordCreateDrawer({
         ),
       )
       const details = Object.values(masterDetailChanges)
-      if (details.length > 0 || masterDetailEntries.length > 0) {
+      if (details.length > 0 || masterDetailEntries.length > 0 || detail.entity.published_version_id || newLayout?.schema_json?.form_layout) {
         await createRecordWithDetails(
           detail.entity.id,
           payload,
@@ -1226,10 +1240,80 @@ function RecordCreateDrawer({
     }
   }
 
+  const tree = parseFormLayout(newLayout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field)]).layout
+  const treeRef = useRef<FormLayoutRendererHandle>(null)
+  const renderField = ({ field, layout }: ResolvedFieldEntry) => {
+    const state = runtimeRules.states[field.field]
+    if (state?.visible === false) return null
+    return (<FieldFormItem
+                    field={{
+                      ...field,
+                      props_json: {
+                        ...(field.props_json || {}),
+                        placeholder: layout?.placeholder || field.props_json?.placeholder,
+                      },
+                    }}
+                    label={tree ? field.label : `${field.label}（${field.field}）`}
+                    allowedOptions={state?.options}
+                    options={lookupOptions.options[field.id]}
+                    loading={lookupOptions.loading[field.id]}
+                    onLookupMore={lookupOptions.more ? () => void lookupOptions.more?.(field.id) : undefined}
+                    lookupHasMore={lookupOptions.hasMore?.[field.id]}
+                    onLookupSearch={(keyword) => {
+                      void lookupOptions.search(field.id, keyword)
+                    }}
+                    required={state?.required ?? Boolean(field.validate_json?.required)}
+                    hint={state?.hint}
+                    disabled={state?.readonly || isComputedField(field)}
+                    onLookupChange={protectLookup(field.field, detail.relations.find(item => item.field_id === field.id)?.writeback_json,
+                      fields, () => form.getFieldsValue(true), patch => form.setFieldsValue(patch))}
+                    onLookupSelect={(record) => {
+                      const relation = detail.relations.find(
+                        (item) => item.field_id === field.id,
+                      )
+                      form.setFieldsValue(applyLookupWriteback(
+                        record,
+                        relation?.writeback_json,
+                        form.getFieldsValue(true),
+                      ) as any)
+                    }}
+                  />)
+  }
+  const renderDetail = (field: EntityFieldDTO) => {
+const relation = masterDetailRelationOf(field, detail.relations)
+          if (!relation) return null
+          const state = runtimeRules.states[field.field]
+          if (state?.visible === false) return null
+          return (
+            <MasterDetailEditor
+              initialPlaceholder={field.props_json?.designer_component === "masterDetail"}
+              key={relation.id}
+              relationId={relation.id}
+              targetEntityId={relation.target_entity_id}
+              targetEntityName={relation.relation_name || field.label}
+              subtable={relation.subtable_json}
+              mode="create"
+              disabled={state?.readonly}
+              onChange={(change) => setMasterDetailChanges((current) => {
+                const next = { ...current }
+                if (change) next[relation.id] = change
+                else delete next[relation.id]
+                return next
+              })}
+            />
+          )
+  }
+  const renderTitle = () => showTitleInput ? (<Form.Item name="title" label="标题">
+                <Input
+                  placeholder="记录标题，留空则取首个非空字段内容"
+                  disabled={fieldPermissions?.title === 'read'}
+                />
+              </Form.Item>) : null
+
   return (
     <Drawer
       title={`新增记录：${detail.entity.name}`}
-      width={masterDetailEntries.length > 0 ? 860 : 520}
+      width={tree ? "min(960px, 100vw)" : masterDetailEntries.length > 0 ? 860 : 520}
       open={open}
       onClose={onClose}
       extra={
@@ -1250,82 +1334,22 @@ function RecordCreateDrawer({
       destroyOnHidden
     >
       <Form form={form} layout="vertical">
-        <Row gutter={16}>
-          {showTitleInput && (
-            <Col span={24}>
-              <Form.Item name="title" label="标题">
-                <Input
-                  placeholder="记录标题，留空则取首个非空字段内容"
-                  disabled={fieldPermissions?.title === 'read'}
-                />
-              </Form.Item>
-            </Col>
-          )}
-          {formEntries
-            .filter(({ field }) =>
-              !masterDetailRelationOf(field, detail.relations) &&
-              runtimeRules.states[field.field]?.visible !== false,
-            )
-            .map(({ field, width, layout }) => {
-              const state = runtimeRules.states[field.field]
-              return (
-                <Col key={field.id} xs={24} sm={FORM_GRID_SPAN[width]}>
-                  <FieldFormItem
-                    field={{
-                      ...field,
-                      props_json: {
-                        ...(field.props_json || {}),
-                        placeholder: layout?.placeholder || field.props_json?.placeholder,
-                      },
-                    }}
-                    label={`${field.label}（${field.field}）`}
-                    allowedOptions={state?.options}
-                    options={lookupOptions.options[field.id]}
-                    loading={lookupOptions.loading[field.id]}
-                    onLookupSearch={(keyword) => {
-                      void lookupOptions.search(field.id, keyword)
-                    }}
-                    required={state?.required ?? Boolean(field.validate_json?.required)}
-                    hint={state?.hint}
-                    disabled={state?.readonly || isComputedField(field)}
-                    onLookupSelect={(record) => {
-                      const relation = detail.relations.find(
-                        (item) => item.field_id === field.id,
-                      )
-                      form.setFieldsValue(applyLookupWriteback(
-                        record,
-                        relation?.writeback_json,
-                        form.getFieldsValue(true),
-                      ) as any)
-                    }}
-                  />
-                </Col>
-              )
-            })}
-        </Row>
-        {masterDetailEntries.map(({ field }) => {
-          const relation = masterDetailRelationOf(field, detail.relations)
-          if (!relation) return null
-          const state = runtimeRules.states[field.field]
-          if (state?.visible === false) return null
-          return (
-            <MasterDetailEditor
-              key={relation.id}
-              relationId={relation.id}
-              targetEntityId={relation.target_entity_id}
-              targetEntityName={relation.relation_name || field.label}
-              subtable={relation.subtable_json}
-              mode="create"
-              disabled={state?.readonly}
-              onChange={(change) => setMasterDetailChanges((current) => {
-                const next = { ...current }
-                if (change) next[relation.id] = change
-                else delete next[relation.id]
-                return next
-              })}
-            />
-          )
-        })}
+        {tree ? <FormLayoutRenderer ref={treeRef} layout={tree} fields={fields.map(field => field.field)}
+          renderReference={(reference, title) => runtimeRules.states[reference.lookup_field]?.visible !== false &&
+            <LookupLiveReference reference={reference} title={title} form={form} fields={fields} candidates={lookupOptions.options} />}
+          renderField={code => {
+            if (code === 'title') return renderTitle()
+            const entry = formEntries.find(item => item.field.field === code)
+            if (!entry) return null
+            return masterDetailRelationOf(entry.field, detail.relations) ? renderDetail(entry.field) : renderField(entry)
+          }} /> : <>
+          <Row gutter={16}>
+            {showTitleInput && <Col span={24}>{renderTitle()}</Col>}
+            {formEntries.filter(({ field }) => !masterDetailRelationOf(field, detail.relations) && runtimeRules.states[field.field]?.visible !== false)
+              .map(entry => <Col key={entry.field.id} xs={24} sm={FORM_GRID_SPAN[entry.width]}>{renderField(entry)}</Col>)}
+          </Row>
+          {masterDetailEntries.map(({ field }) => renderDetail(field))}
+        </>}
       </Form>
     </Drawer>
   )
@@ -1374,6 +1398,7 @@ function RecordEditDrawer({
   const navigate = useNavigate()
   const user = useAuthStore((state) => state.user)
   const [form] = Form.useForm()
+  const protectLookup = useLookupProtection(open ? String(row?.id) : 'closed')
   const [record, setRecord] = useState<RecordRow | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -1546,6 +1571,49 @@ function RecordEditDrawer({
     : undefined
   const showTitleInput = titleVisibleInLayout(layout) && titleAccess !== 'hidden'
 
+  const tree = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field)]).layout
+  const treeRef = useRef<FormLayoutRendererHandle>(null)
+  const renderField = ({ field, layout: item }: ResolvedFieldEntry) => {
+    const state = runtimeRules.states[field.field]
+    if (state?.visible === false) return null
+    return (<FieldFormItem
+                      field={{
+                        ...field,
+                        props_json: {
+                          ...(field.props_json || {}),
+                          placeholder: item?.placeholder || field.props_json?.placeholder,
+                        },
+                      }}
+                      label={tree ? field.label : `${field.label}（${field.field}）`}
+                      allowedOptions={state?.options}
+                      options={lookupOptions.options[field.id]}
+                      loading={lookupOptions.loading[field.id]}
+                      onLookupMore={lookupOptions.more ? () => void lookupOptions.more?.(field.id) : undefined}
+                      lookupHasMore={lookupOptions.hasMore?.[field.id]}
+                      onLookupSearch={(keyword) => {
+                        void lookupOptions.search(field.id, keyword)
+                      }}
+                      required={state?.required ?? Boolean(field.validate_json?.required)}
+                      hint={state?.hint}
+                      disabled={state?.readonly || isComputedField(field)}
+                      onLookupChange={protectLookup(field.field, detail.relations.find(item => item.field_id === field.id)?.writeback_json,
+                        fields, () => form.getFieldsValue(true), patch => form.setFieldsValue(patch))}
+                      onLookupSelect={(selected) => {
+                        const relation = detail.relations.find(
+                          (candidate) => candidate.field_id === field.id,
+                        )
+                        form.setFieldsValue(applyLookupWriteback(
+                          selected,
+                          relation?.writeback_json,
+                          form.getFieldsValue(true),
+                        ))
+                      }}
+                    />)
+  }
+  const renderTitle = () => showTitleInput ? (<Form.Item name="title" label="标题">
+                  <Input disabled={titleAccess === 'read'} maxLength={200} />
+                </Form.Item>) : null
+
   return (
     <Drawer
       title={record ? `编辑记录：${String(record.title || `#${record.id}`)}` : '编辑记录'}
@@ -1597,53 +1665,18 @@ function RecordEditDrawer({
               style={{ marginBottom: 12 }}
             />
           )}
-          <Row gutter={16}>
-            {showTitleInput && (
-              <Col span={24}>
-                <Form.Item name="title" label="标题">
-                  <Input disabled={titleAccess === 'read'} maxLength={200} />
-                </Form.Item>
-              </Col>
-            )}
-            {formEntries
-              .filter(({ field }) => runtimeRules.states[field.field]?.visible !== false)
-              .map(({ field, width, layout: item }) => {
-                const state = runtimeRules.states[field.field]
-                return (
-                  <Col key={field.id} xs={24} sm={FORM_GRID_SPAN[width]}>
-                    <FieldFormItem
-                      field={{
-                        ...field,
-                        props_json: {
-                          ...(field.props_json || {}),
-                          placeholder: item?.placeholder || field.props_json?.placeholder,
-                        },
-                      }}
-                      label={`${field.label}（${field.field}）`}
-                      allowedOptions={state?.options}
-                      options={lookupOptions.options[field.id]}
-                      loading={lookupOptions.loading[field.id]}
-                      onLookupSearch={(keyword) => {
-                        void lookupOptions.search(field.id, keyword)
-                      }}
-                      required={state?.required ?? Boolean(field.validate_json?.required)}
-                      hint={state?.hint}
-                      disabled={state?.readonly || isComputedField(field)}
-                      onLookupSelect={(selected) => {
-                        const relation = detail.relations.find(
-                          (candidate) => candidate.field_id === field.id,
-                        )
-                        form.setFieldsValue(applyLookupWriteback(
-                          selected,
-                          relation?.writeback_json,
-                          form.getFieldsValue(true),
-                        ))
-                      }}
-                    />
-                  </Col>
-                )
-              })}
-          </Row>
+          {tree ? <FormLayoutRenderer ref={treeRef} layout={tree} fields={fields.map(field => field.field)}
+            renderReference={(reference, title) => runtimeRules.states[reference.lookup_field]?.visible !== false &&
+              <LookupLiveReference reference={reference} title={title} form={form} fields={fields} candidates={lookupOptions.options} record={record} />}
+            renderField={code => {
+              if (code === 'title') return renderTitle()
+              const entry = formEntries.find(item => item.field.field === code)
+              return entry ? renderField(entry) : null
+            }} /> : <Row gutter={16}>
+              {showTitleInput && <Col span={24}>{renderTitle()}</Col>}
+              {formEntries.filter(({ field }) => runtimeRules.states[field.field]?.visible !== false)
+                .map(entry => <Col key={entry.field.id} xs={24} sm={FORM_GRID_SPAN[entry.width]}>{renderField(entry)}</Col>)}
+            </Row>}
         </Form>
       )}
     </Drawer>
@@ -1714,6 +1747,7 @@ function RecordDetailDrawer({
   const entries = resolveFormEntries(fields, layout).filter(
     ({ field }) => !masterDetailRelationOf(field, detail.relations),
   )
+  const detailTree = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field)]).layout
   const summaryEntries = entries.filter((entry) => entry.layout?.summary)
   const masterDetailEntries = resolveFormEntries(fields, layout).filter(
     ({ field }) => Boolean(masterDetailRelationOf(field, detail.relations)),
@@ -1842,13 +1876,25 @@ function RecordDetailDrawer({
                       ? String(row[`${field.field}_title`] || '受限')
                       : isPendingFormula(field, row)
                         ? <Tag color="orange">待计算</Tag>
-                        : <FieldValue field={field} value={row[field.field]} />}
+                        : <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />}
                   </Descriptions.Item>
                 ))}
               </Descriptions>
             </section>
           )}
-          {Array.from(groups.entries()).map(([group, groupEntries]) => (
+          {detailTree ? <FormLayoutRenderer layout={detailTree} fields={fields.map(field => field.field)}
+            renderReference={(reference, title) => fields.some(field => field.field === reference.lookup_field) &&
+              <LookupReferenceDisplay title={title} value={referenceValue(row, reference)} />}
+            renderField={code => {
+              if (code === 'title') return <div><Typography.Text type="secondary">标题</Typography.Text><div>{String(row.title || '')}</div></div>
+              const entry = entries.find(item => item.field.field === code)
+              if (!entry) return null
+              const field = entry.field
+              return <div className="record-detail-field"><Typography.Text type="secondary">{field.label}</Typography.Text><div>
+                {field.type === 'lookup' ? String(row[field.field + '_title'] || '关联记录受限') :
+                  isPendingFormula(field, row) ? <Tag color="orange">待计算</Tag> : <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />}
+              </div></div>
+            }} /> : Array.from(groups.entries()).map(([group, groupEntries]) => (
             <section key={group} className="record-detail-group">
               <div className="record-detail-group-head">
                 <strong>{group}</strong>
@@ -1878,7 +1924,7 @@ function RecordDetailDrawer({
                     ) : (
                       isPendingFormula(field, row)
                         ? <Tag color="orange">待计算</Tag>
-                        : <FieldValue field={field} value={row[field.field]} />
+                        : <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />
                     )}
                   </Descriptions.Item>
                 ))}

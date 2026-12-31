@@ -17,6 +17,7 @@ import {
 
 import type { EntityFieldDTO, EntityListItem } from '../../../api/entity'
 import { fetchAdminEntityDetail } from '../../../api/entity'
+import { ENTITY_COMPONENTS } from '../../../components/fields/entityComponents'
 import Icon from '../../../components/icons'
 import SubtableConfigEditor from '../../../components/entity/SubtableConfigEditor'
 import RuleDesigner from '../../../components/design/RuleDesigner'
@@ -593,6 +594,11 @@ export default function FormDesigner({
   ) => {
     if (disabled) return
     const nextRule = createFormRule(type, collectAllFieldKeys(value.rule))
+    const component = ENTITY_COMPONENTS.find(item => item.key === (type === 'phone' ? 'mobile' : type))
+    if (component?.type && ['richtext', 'signature', 'region', 'date', 'time', 'datetime', 'datetimerange', 'member', 'department', 'attachment'].includes(type)) {
+      nextRule.props = { ...nextRule.props, ...component.props, designer_component: component.key,
+        ...(type === 'member' || type === 'department' ? { multiple: false } : {}) }
+    }
     const nextField = getRuleField(nextRule)
     const nextRules = value.rule.slice()
     const index =

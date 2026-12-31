@@ -22,6 +22,7 @@ export type FieldType =
   | 'serial'
   | 'dataSource'
   | 'attachment'
+  | 'signature'
   | 'lookup'
   | 'masterDetail'
 
@@ -43,6 +44,7 @@ export const FIELD_TYPES: Array<{ type: FieldType; label: string; group: string 
   { type: 'region', label: '区域', group: '组织' },
   { type: 'location', label: '定位', group: '组织' },
   { type: 'serial', label: '流水号', group: '系统' },
+  { type: 'signature', label: '手写签名', group: '系统' },
   { type: 'attachment', label: '附件', group: '系统' },
   { type: 'lookup', label: '关联记录', group: '关联' },
   { type: 'masterDetail', label: '子表', group: '关联' },

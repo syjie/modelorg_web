@@ -76,17 +76,19 @@ export function fetchAttachmentMeta(id: number): Promise<AttachmentDTO> {
   return http.get(`/attachments/${id}/meta`)
 }
 
-export function downloadAttachment(id: number): Promise<Blob> {
-  return downloadFile(`/attachments/${id}`)
+export function downloadAttachment(id: number, instanceId?: number): Promise<Blob> {
+  return downloadFile(`/attachments/${id}`, instanceId ? { instance_id: instanceId } : undefined)
 }
 
 export function fetchAttachments(params: {
   ids?: number[]
+  instance_id?: number
   entity_id?: number
   record_id?: number
 }): Promise<{ list: AttachmentDTO[] }> {
   const query: Record<string, string | number | undefined> = {
     entity_id: params.entity_id,
+    instance_id: params.instance_id,
     record_id: params.record_id,
   }
   if (params.ids && params.ids.length > 0) {

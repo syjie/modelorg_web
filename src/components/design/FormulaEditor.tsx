@@ -166,6 +166,12 @@ export default function FormulaEditor({
         const trimmed = raw.trim()
         if (!trimmed) {
           parsedValues[dependency] = null
+        } else if (source?.type === 'datetimerange') {
+          const range = trimmed.split(/\s*(?:～|~)\s*/)
+          if (range.length !== 2 || range.some(value => !isValidFormulaDate(value, previewLocation))) {
+            throw new Error(`${source.label} 的测试值须输入开始 ~ 结束`)
+          }
+          parsedValues[dependency] = range
         } else if (type === 'number') {
           const numeric = Number(trimmed)
           if (!Number.isFinite(numeric)) throw new Error(`${source?.label || dependency} 的测试值不是有效数值`)
@@ -455,7 +461,7 @@ export default function FormulaEditor({
                     key={dependency}
                     size="small"
                     style={{ width: 150 }}
-                    placeholder={`${field?.label || dependency} 测试值`}
+                    placeholder={field?.type === 'datetimerange' ? '开始 ~ 结束' : `${field?.label || dependency} 测试值`}
                     value={testValues[dependency] ?? ''}
                     onChange={(event) => setTestValues({
                       ...testValues,

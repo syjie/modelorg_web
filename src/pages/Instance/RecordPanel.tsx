@@ -1,3 +1,4 @@
+import { LookupReferenceDisplay, referenceValue } from '../../components/fields/LookupLiveReference'
 import { useEffect, useMemo } from 'react'
 
 import type { EntityFieldDTO, RecordRow } from '../../api/entity'
@@ -17,6 +18,7 @@ import { getDescriptionContent } from '../../utils/process/formJson'
 
 export interface RecordPanelProps {
   entityId?: number
+  instanceId?: number
   fields: EntityFieldDTO[]
   formJson?: ProcessFormJson
   record: RecordRow | null
@@ -26,6 +28,7 @@ export interface RecordPanelProps {
 // RecordPanel 以 FieldValue 统一渲染流程实例绑定的业务记录。
 export default function RecordPanel({
   entityId,
+  instanceId,
   fields,
   formJson,
   record,
@@ -78,6 +81,8 @@ export default function RecordPanel({
       ) : (
         <FormLayoutRenderer
           layout={layout}
+          renderReference={(reference, title) => enabledFields.some(field => field.field === reference.lookup_field) &&
+            <LookupReferenceDisplay title={title} value={referenceValue(record, reference)} />}
           fields={enabledFields.map((field) => field.field)}
           fallbackClassName="flow-field-grid"
           renderField={(fieldCode) => {
@@ -122,7 +127,7 @@ export default function RecordPanel({
               >
                 <label>{field.label}</label>
                 <div>
-                  <FieldValue field={field} value={rawValue} />
+                  <FieldValue field={field} value={rawValue} instanceId={instanceId} organizationLabels={record.__organization_labels} />
                 </div>
               </div>
             )
@@ -141,6 +146,7 @@ export default function RecordPanel({
           )}
           {masterDetails.details.map((list) => (
             <MasterDetailEditor
+              instanceId={instanceId}
               key={list.relation_id}
               relationId={list.relation_id}
               targetEntityId={list.target_entity_id}

@@ -877,7 +877,7 @@ export function FieldEditorModal({
       const textFormat = normalizeTextFormat(validateJSON.format)
       if (textFormat) {
         validateJSON.format = textFormat
-      } else {
+      } else if (!source.props_json?.designer_component) {
         delete validateJSON.format
       }
       const propsJSON: Record<string, unknown> = { ...(source.props_json || {}) }
@@ -933,7 +933,7 @@ export function FieldEditorModal({
     const textFormat = normalizeTextFormat(validateJSON.format)
     if (textFormat) {
       validateJSON.format = textFormat
-    } else {
+    } else if (!editing?.props_json?.designer_component) {
       delete validateJSON.format
     }
     const propsJSON: Record<string, unknown> = { ...(values.props_json || {}) }
@@ -957,7 +957,7 @@ export function FieldEditorModal({
     } = {
       label: values.label,
       validate_json: validateJSON,
-      options_json: values.options_json || [],
+      options_json: ((values.options_json || []) as Array<{ value: string; label: string }>).map(option => ({ ...editing?.options_json?.find(previous => previous.value === option.value), ...option })),
       props_json: propsJSON,
       formula_json: formulaSupported && !propsJSON.aggregate && formulaValue?.expression?.trim()
         ? {

@@ -14,6 +14,7 @@ import {
 } from 'antd'
 
 import type { EntityFieldOption, EntityListItem } from '../../api/entity'
+import { getEntityDraft, previewEntityDraft, publishEntityDraft } from '../../api/entityDraft'
 import { fetchEntities } from '../../api/entity'
 import type { DesignCheckResult, DesignIssue } from '../../api/design'
 import { ApiError } from '../../api/http'
@@ -1271,6 +1272,27 @@ export default function FlowDesign() {
     try {
       const saved = await saveDesignInternal(true)
       if (!saved) return
+      if (detail.definition.form_mode === 'self' && detail.entity.status === 0) {
+        const entityDraft = await getEntityDraft(detail.entity.id)
+        if (!entityDraft) throw new Error('私有表单设计草稿不存在')
+        const plan = await previewEntityDraft(entityDraft)
+        modal.confirm({
+          title: '联合发布流程与私有表单',
+          width: 680,
+          content: <div>
+            {plan.changes.map((change, index) => <div key={index}><Tag color={change.blocked ? 'red' : 'green'}>{change.blocked ? '阻断' : '通过'}</Tag>{change.message}</div>)}
+            {plan.ddl.length > 0 && <><p>请将结构准备 SQL 加入数据库迁移并执行后重新预演。</p><pre style={{ whiteSpace: 'pre-wrap', maxHeight: 260, overflow: 'auto' }}>{plan.ddl.join('\n\n')}</pre></>}
+            {plan.validation.issues.map((issue, index) => <div key={'issue' + index}>{issue.message}</div>)}
+          </div>,
+          okText: '确认联合发布', okButtonProps: { disabled: !plan.allowed },
+          onOk: async () => {
+            await publishEntityDraft(entityDraft, plan)
+            message.success('流程与私有表单已联合发布')
+            await loadDetail(false, selectedNodeId, false)
+          },
+        })
+        return
+      }
       setCommitting(true)
       const result = await publishFlowDefinition(flowId)
       message.success(`发布成功 v${result.version}`)

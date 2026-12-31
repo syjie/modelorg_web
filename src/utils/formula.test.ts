@@ -259,6 +259,17 @@ describe('formula evaluation', () => {
     ).toBe(true)
   })
 
+  it('references range endpoints and inclusive or elapsed duration across years', () => {
+    const values = { period: ['2026-12-31T22:00:00+08:00', '2027-01-01T02:00:00+08:00'], days: ['2026-12-30', '2027-01-02'], empty: [null, null] }
+    const context = { values, location: 'Asia/Shanghai' }
+    expect(evaluateFormula({ expression: "RANGE_DURATION(period, 'hour')", result_type: 'number' }, context).value).toBe('4')
+    expect(evaluateFormula({ expression: "RANGE_DURATION(period, 'minute')", result_type: 'number' }, context).value).toBe('240')
+    expect(evaluateFormula({ expression: "RANGE_DURATION(days, 'day')", result_type: 'number' }, context).value).toBe('4')
+    expect(evaluateFormula({ expression: 'RANGE_START(period)', result_type: 'datetime' }, context).value).toBe('2026-12-31T22:00:00+08:00')
+    expect(evaluateFormula({ expression: 'RANGE_END(period)', result_type: 'datetime' }, context).value).toBe('2027-01-01T02:00:00+08:00')
+    expect(evaluateFormula({ expression: "RANGE_DURATION(empty, 'hour')", result_type: 'number' }, context).value).toBeNull()
+  })
+
   it('counts Chinese characters and parses dates across months', () => {
     expect(evaluateNumber('LEN(text)', { text: '中文ab' }, 0)).toBe(4)
     expect(

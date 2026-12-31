@@ -55,6 +55,8 @@ export function FlowReleaseSummary({ plan }: { plan: FlowReleasePlan }) {
       {plan.permission_expansions.length > 0 && (
         <Alert type="warning" message="节点权限放宽，请确认" description={plan.permission_expansions.join('；')} />
       )}
+      {!!plan.entity_plan?.ddl.length && <><Alert type="warning" message="私有表单需要结构准备" description="请将以下 SQL 加入迁移，执行后重新预演。" />
+        <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 240, overflow: 'auto' }}>{plan.entity_plan.ddl.join('\n\n')}</pre></>}
       <FlowDesignChanges changes={plan.changes} />
     </>
   )

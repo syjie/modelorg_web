@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { LookupChangeHandler } from '../../hooks/useLookupProtection'
 import {
   Cascader,
   Checkbox,
@@ -18,22 +19,35 @@ import dayjs, { type Dayjs } from 'dayjs'
 
 import type { EntityFieldDTO } from '../../api/entity'
 import { getDescriptionContent } from '../../utils/process/formJson'
+import LookupField from './LookupField'
+import OrganizationField from './OrganizationField'
+import RegionField from './RegionField'
+import RichTextField from './RichTextField'
+import SignatureFieldInput from './SignatureFieldInput'
 import AttachmentInput from './AttachmentInput'
 import type { FieldOption } from './types'
 import { runtimeFieldType } from './types'
 import { useFieldOptionsState } from './useOptions'
+import { serialPreview } from '../../utils/serialPreview'
+import { managedTemporal, temporalDate, temporalDisplayFormat, temporalBound, temporalDuration } from '../../utils/temporalComponent'
+import { shiftDecimalText, formatChineseCurrency } from '../../utils/decimal'
 
 export interface FieldInputProps {
   field: EntityFieldDTO
   value?: unknown
   onChange?: (value: unknown) => void
   disabled?: boolean
+  previewOnly?: boolean
+  instanceId?: number
   placeholder?: string
   options?: FieldOption[]
   allowedOptions?: string[]
   loading?: boolean
   onLookupSearch?: (keyword: string) => void
+  onLookupMore?: () => void
+  lookupHasMore?: boolean
   onLookupSelect?: (record: Record<string, unknown>) => void
+  onLookupChange?: LookupChangeHandler
 }
 
 // FieldInput 运行时字段渲染器（设计器/新增表单/行内编辑共用，禁止复制组件）。
@@ -42,14 +56,19 @@ export default function FieldInput({
   value,
   onChange,
   disabled,
+  previewOnly,
+  instanceId,
   placeholder,
   options: outerOptions,
   allowedOptions,
   loading,
   onLookupSearch,
+  onLookupMore,
+  lookupHasMore,
   onLookupSelect,
+  onLookupChange,
 }: FieldInputProps) {
-  const optionState = useFieldOptionsState(field)
+  const optionState = useFieldOptionsState(outerOptions ? undefined : field)
   const candidates = outerOptions ?? optionState.options
   const options = allowedOptions
     ? candidates.filter(option => allowedOptions.includes(String(option.value)))
@@ -82,12 +101,22 @@ export default function FieldInput({
   }
   const toDecimalText = (raw: unknown): string | undefined =>
     raw === undefined || raw === null || raw === '' ? undefined : String(raw)
-  const valueText = toDecimalText(value)
-  const rawScale = Number(props.scale)
+  const percentage = props.numeric_format === 'percent'
+  const valueText = percentage ? shiftDecimalText(value, 2) : toDecimalText(value)
+  const rawScale = Number(percentage ? props.display_scale ?? 2 : props.scale)
   const inferPrecision = valueText?.match(/\.(\d+)$/)?.[1].length
   const decimalPrecision =
     Number.isInteger(rawScale) && rawScale >= 0 ? rawScale : inferPrecision
 
+  if (field.type === 'signature') return <SignatureFieldInput value={value} onChange={onChange} disabled={disabled}
+    allowStored={props.allow_stored_signature !== false} previewOnly={previewOnly} instanceId={instanceId} />
+
+  const temporal = managedTemporal(field)
+  const disableTemporalDate = (date: Dayjs) => {
+    const min = temporalBound(field, 'temporal_min')
+    const max = temporalBound(field, 'temporal_max')
+    return !!min && date.isBefore(min, 'day') || !!max && date.isAfter(max, 'day')
+  }
   switch (fieldType) {
     case 'input':
       return (
@@ -126,6 +155,10 @@ export default function FieldInput({
         <Input
           type="url"
           inputMode="url"
+          onBlur={event => {
+            const text = event.target.value.trim()
+            if (field.props_json?.designer_component === 'url' && text && !text.includes(':')) onChange?.('https://' + text)
+          }}
           value={value == null ? '' : String(value)}
           onChange={(event) => onChange?.(event.target.value)}
           disabled={disabled}
@@ -159,10 +192,14 @@ export default function FieldInput({
           onChange={(event) => onChange?.(event.target.value)}
           disabled={disabled}
           rows={Number(props.rows) || 3}
+          showCount={props.designer_component === "textarea"}
+          maxLength={props.designer_component === "textarea" ? field.validate_json?.max_length : undefined}
           placeholder={placeholder}
         />
       )
     case 'richtext':
+      if (props.richtext_format === 'html_v1') return <RichTextField value={value} onChange={onChange} disabled={disabled} entityId={field.entity_id}
+        height={Number(props.editor_height) || 160} previewOnly={previewOnly} instanceId={instanceId} />
       return (
         <Input.TextArea
           value={value == null ? '' : String(value)}
@@ -176,15 +213,19 @@ export default function FieldInput({
     case 'stat':
     case 'calculate':
       return (
-        <InputNumber<string>
+        <div><InputNumber<string>
           stringMode
           precision={decimalPrecision}
           value={valueText}
-          onChange={(next) => onChange?.(next ?? undefined)}
+          onChange={(next) => onChange?.(percentage ? shiftDecimalText(next, -2) : next ?? undefined)}
+          prefix={props.numeric_format === 'currency' ? String(props.currency || 'CNY') : undefined}
+          suffix={percentage ? '%' : typeof props.unit === 'string' ? props.unit : undefined}
+          formatter={props.thousands ? (raw) => String(raw ?? '').replace(/\B(?=(\d{3})+(?!\d))(?=[^.]*($|\.))/g, ',') : undefined}
+          parser={props.thousands ? (raw) => (raw || '').replace(/,/g, '') : undefined}
           disabled={disabled || fieldType === 'stat' || fieldType === 'calculate'}
           style={{ width: '100%' }}
           placeholder={placeholder}
-        />
+        />{props.numeric_format === 'currency' && props.currency === 'CNY' && props.chinese_uppercase && <div style={{ color: "#64748b" }}>{formatChineseCurrency(value)}</div>}</div>
       )
     case 'rate': {
       const max = Number(props.max) || 5
@@ -200,8 +241,11 @@ export default function FieldInput({
     case 'date':
       return (
         <DatePicker
-          value={toDayjs(value)}
-          onChange={(date) => onChange?.(fromDayjs(date))}
+          picker={temporal && props.date_precision === 'year' ? 'year' : temporal && props.date_precision === 'month' ? 'month' : 'date'}
+          format={temporal ? temporalDisplayFormat(field) : undefined}
+          disabledDate={temporal ? disableTemporalDate : undefined}
+          value={temporal ? temporalDate(value, 'date') : toDayjs(value)}
+          onChange={(date) => onChange?.(fromDayjs(date, temporal && props.date_precision === 'year' ? 'YYYY-01-01' : temporal && props.date_precision === 'month' ? 'YYYY-MM-01' : 'YYYY-MM-DD'))}
           disabled={disabled}
           style={{ width: '100%' }}
         />
@@ -209,8 +253,10 @@ export default function FieldInput({
     case 'datetime':
       return (
         <DatePicker
-          showTime
-          value={toDayjs(value)}
+          showTime={temporal ? { format: props.show_seconds ? 'HH:mm:ss' : 'HH:mm' } : true}
+          format={temporal ? temporalDisplayFormat(field) : undefined}
+          disabledDate={temporal ? disableTemporalDate : undefined}
+          value={temporal ? temporalDate(value, 'datetime') : toDayjs(value)}
           onChange={(date) => onChange?.(fromDayjs(date, 'YYYY-MM-DDTHH:mm:ss'))}
           disabled={disabled}
           style={{ width: '100%' }}
@@ -218,12 +264,15 @@ export default function FieldInput({
       )
     case 'datetimerange': {
       const rawRange = Array.isArray(value) ? value : []
-      const start = toDayjs(rawRange[0])
-      const end = toDayjs(rawRange[1])
+      const dateOnly = temporal && props.range_mode === 'date'
+      const start = temporal ? temporalDate(rawRange[0], dateOnly ? 'date' : 'datetime') : toDayjs(rawRange[0])
+      const end = temporal ? temporalDate(rawRange[1], dateOnly ? 'date' : 'datetime') : toDayjs(rawRange[1])
       const rangeValue: [Dayjs, Dayjs] | null = start && end ? [start, end] : null
       return (
-        <DatePicker.RangePicker
-          showTime
+        <div><DatePicker.RangePicker
+          showTime={!dateOnly && (temporal ? { format: props.show_seconds ? 'HH:mm:ss' : 'HH:mm' } : true)}
+          format={temporal ? temporalDisplayFormat(field) : undefined}
+          disabledDate={temporal ? disableTemporalDate : undefined}
           value={rangeValue}
           onChange={(dates) => {
             if (!dates?.[0] || !dates[1]) {
@@ -231,19 +280,20 @@ export default function FieldInput({
               return
             }
             onChange?.([
-              dates[0].format('YYYY-MM-DDTHH:mm:ss'),
-              dates[1].format('YYYY-MM-DDTHH:mm:ss'),
+              dates[0].format(dateOnly ? 'YYYY-MM-DD' : 'YYYY-MM-DDTHH:mm:ss'),
+              dates[1].format(dateOnly ? 'YYYY-MM-DD' : 'YYYY-MM-DDTHH:mm:ss'),
             ])
           }}
           disabled={disabled}
           style={{ width: '100%' }}
-        />
+        />{temporal && props.show_duration && <div style={{ color: '#64748b', marginTop: 4 }}>{temporalDuration(field, value)}</div>}</div>
       )
     }
     case 'time':
       return (
         <TimePicker
-          value={typeof value === 'string' && value ? dayjs(`2000-01-01 ${value}`) : null}
+          format={temporal ? temporalDisplayFormat(field) : undefined}
+          value={temporal ? temporalDate(value, 'time') : typeof value === 'string' && value ? dayjs(`2000-01-01 ${value}`) : null}
           onChange={(date) => onChange?.(date?.format('HH:mm:ss'))}
           disabled={disabled}
           style={{ width: '100%' }}
@@ -252,9 +302,12 @@ export default function FieldInput({
     case 'select':
       return (
         <Select
-          value={value === '' || value == null ? undefined : String(value)}
+          mode={multi ? 'multiple' : undefined}
+          value={multi ? normalizeArray(value) : value === '' || value == null ? undefined : String(value)}
           options={options}
           onChange={(next) => onChange?.(next)}
+          showSearch
+          optionFilterProp="label"
           disabled={disabled}
           allowClear
           style={{ width: '100%' }}
@@ -268,11 +321,11 @@ export default function FieldInput({
           onChange={(event) => onChange?.(event.target.value)}
           disabled={disabled}
         >
-          {options.map((option) => (
-            <Radio key={option.value} value={option.value}>
+          <Space direction={props.option_direction === 'vertical' ? 'vertical' : 'horizontal'} wrap>{options.map((option) => (
+            <Radio key={option.value} value={option.value} disabled={option.disabled}>
               {option.label}
             </Radio>
-          ))}
+          ))}</Space>
         </Radio.Group>
       )
     case 'imageRadio':
@@ -283,14 +336,14 @@ export default function FieldInput({
           disabled={disabled}
         >
           {options.map((option) => (
-            <Radio key={option.value} value={option.value}>
+            <Radio key={option.value} value={option.value} disabled={option.disabled}>
               {imageOptionLabel(option)}
             </Radio>
           ))}
         </Radio.Group>
       )
     case 'switch':
-      return <Switch checked={Boolean(value)} onChange={(checked) => onChange?.(checked)} disabled={disabled} />
+      return <Switch checkedChildren={props.checked_text || "是"} unCheckedChildren={props.unchecked_text || "否"} checked={Boolean(value)} onChange={(checked) => onChange?.(checked)} disabled={disabled} />
     case 'checkbox':
       return (
         <Checkbox.Group
@@ -327,6 +380,10 @@ export default function FieldInput({
       )
     case 'member':
     case 'department':
+      if (props.designer_component === field.type) {
+        return <OrganizationField options={options} member={field.type === 'member'} multiple={multi} value={value}
+          disabled={disabled} loading={loading} placeholder={placeholder} onChange={onChange} />
+      }
       if (multi) {
         return (
           <Select
@@ -345,11 +402,14 @@ export default function FieldInput({
           value={value === '' || value == null ? undefined : String(value)}
           options={options}
           onChange={(next) => {
-            onChange?.(next ? Number(next) : undefined)
             const selected = options.find((option) => String(option.value) === String(next))
-            if (selected?.record) {
-              onLookupSelect?.(selected.record)
+            const id = next ? Number(next) : undefined
+            const commit = () => {
+              onChange?.(id)
+              if (selected?.record) onLookupSelect?.(selected.record)
             }
+            if (onLookupChange) onLookupChange(id, selected?.record, commit)
+            else commit()
           }}
           disabled={disabled}
           allowClear
@@ -360,6 +420,7 @@ export default function FieldInput({
         />
       )
     case 'region':
+      if (props.designer_component === 'region') return <RegionField level={Number(props.region_level || 3)} value={value} onChange={onChange} disabled={disabled} />
       return (
         <Input
           value={value == null ? '' : String(value)}
@@ -395,7 +456,7 @@ export default function FieldInput({
       )
     }
     case 'serial':
-      return <Input value={value == null ? '' : String(value)} disabled placeholder="发布后由系统自动生成" />
+      return <Input value={value == null ? '' : String(value)} disabled placeholder={props.designer_component === "serial" ? serialPreview(props) + "（示例）" : "发布后由系统自动生成"} />
     case 'dataSource':
       if (multi) {
         return (
@@ -442,31 +503,24 @@ export default function FieldInput({
           onChange={onChange}
           disabled={disabled}
           entityId={field.entity_id > 0 ? field.entity_id : undefined}
+          previewOnly={previewOnly}
+          instanceId={instanceId}
           accept={typeof props.accept === 'string' ? props.accept : undefined}
+          image={props.designer_component === 'image'}
+          maxCount={props.designer_component === 'image' ? Number(props.max_count || 9) : props.designer_component === 'attachment' ? Number(props.max_count || 10) : undefined}
+          maxSizeMB={props.designer_component === 'image' ? Number(props.max_size_mb || 10) : props.designer_component === 'attachment' ? Number(props.max_size_mb || 20) : undefined}
         />
       )
     case 'lookup':
-      return (
-        <Select
-          value={value === '' || value == null ? undefined : String(value)}
-          options={options}
-          onChange={(next) => {
-            onChange?.(next ? Number(next) : undefined)
-            const selected = options.find((option) => String(option.value) === String(next))
-            if (selected?.record) {
-              onLookupSelect?.(selected.record)
-            }
-          }}
-          disabled={disabled}
-          allowClear
-          showSearch
-          filterOption={false}
-          loading={loading}
-          onSearch={onLookupSearch}
-          style={{ width: '100%' }}
-          placeholder={placeholder}
-        />
-      )
+      return <LookupField value={value} options={options} disabled={disabled} loading={loading} placeholder={placeholder}
+        onSearch={onLookupSearch} onMore={onLookupMore} hasMore={lookupHasMore}
+        onSelect={next => {
+          const selected = options.find(option => String(option.value) === String(next))
+          const id = next ? Number(next) : undefined
+          const commit = () => { onChange?.(id); if (selected?.record) onLookupSelect?.(selected.record) }
+          if (onLookupChange) onLookupChange(id, selected?.record, commit)
+          else commit()
+        }} />
     case 'masterDetail':
     case 'subform':
       return <Tag color="blue">子表</Tag>

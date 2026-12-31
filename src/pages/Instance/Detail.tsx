@@ -216,6 +216,7 @@ export default function InstanceDetail() {
               </span>
             </div>
             <RecordPanel
+              instanceId={instance.id}
               entityId={detail.entity.id}
               fields={detail.fields}
               formJson={detail.flow.form_json}

@@ -1,3 +1,4 @@
+import LookupLiveReference from '../../components/fields/LookupLiveReference'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { App, Button, Form, Input } from 'antd'
@@ -233,7 +234,9 @@ export default function FlowStart() {
   const doSubmit = async (draft: boolean) => {
     let values: StartFormValues
     try {
-      values = await form.validateFields()
+      values = draft && entityDetail?.entity?.published_version_id
+        ? await form.validateFields(Object.keys(form.getFieldsValue()).filter(code => !fields.some(field => field.field === code && field.type === 'signature')))
+        : await form.validateFields()
       if (formLayoutRef.current?.validateDetails() === false) return
     } catch {
       formLayoutRef.current?.locateErrors()
@@ -257,7 +260,7 @@ export default function FlowStart() {
       data,
       draft,
     }
-    if (masterDetailFields.length > 0 || details.length > 0) {
+    if (masterDetailFields.length > 0 || details.length > 0 || entityDetail?.entity?.published_version_id) {
       payload.request_id = operationRequestId.keyFor(JSON.stringify({
         data,
         details,
@@ -274,7 +277,7 @@ export default function FlowStart() {
     try {
       const created = await createFlowInstance(flowId, payload)
       operationRequestId.reset()
-      message.success(draft ? '草稿已保存' : '流程已提交')
+      message.success(draft ? fields.some(field => field.type === 'signature') ? '草稿已保存，正式提交时确认签名' : '草稿已保存' : '流程已提交')
       navigate(`/app/instances/${created.instance.id}`)
     } catch (error) {
       message.error(errorMessage(error, draft ? '保存草稿失败' : '提交失败'))
@@ -319,6 +322,8 @@ export default function FlowStart() {
             <FormLayoutRenderer
               ref={formLayoutRef}
               layout={formLayout}
+              renderReference={(reference, title) => runtimeRules.states[reference.lookup_field]?.visible !== false &&
+                <LookupLiveReference reference={reference} title={title} form={form} candidates={lookupOptions} fields={fields} />}
               fields={fields
                 .filter((field) => runtimeRules.states[field.field]?.visible !== false)
                 .map((field) => field.field)}
@@ -370,7 +375,9 @@ export default function FlowStart() {
                       allowedOptions={state?.options}
                       options={lookupOptions[field.id]}
                       loading={lookupState.loading[field.id]}
-                      onLookupSearch={(keyword) => {
+                      onLookupMore={lookupState.more ? () => void lookupState.more?.(field.id) : undefined}
+                    lookupHasMore={lookupState.hasMore?.[field.id]}
+                    onLookupSearch={(keyword) => {
                         void lookupState.search(field.id, keyword)
                       }}
                       required={state?.required ?? Boolean(field.validate_json?.required)}

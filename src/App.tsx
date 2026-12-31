@@ -8,6 +8,7 @@ import EntityRecords from './pages/App/EntityRecords'
 import Dashboard from './pages/Dashboard'
 import DefinitionImport from './pages/Entity/DefinitionImport'
 import EntityDesign from './pages/Entity/Design'
+import EntityCanvas from './pages/Entity/EntityCanvas'
 import EntityFields from './pages/Entity/Fields'
 import EntityList from './pages/Entity'
 import EntityTemplates from './pages/Entity/Templates'
@@ -24,6 +25,20 @@ import SystemMenus from './pages/System/Menus'
 import SystemRoles from './pages/System/Roles'
 import SystemUsers from './pages/System/Users'
 import TaskWorkbench from './pages/Task'
+
+function EntityDesignRoute() {
+  const { search } = useLocation()
+  return new URLSearchParams(search).get('legacy') === '1' ? <EntityDesign /> : <EntityCanvas />
+}
+
+function EntityFieldsRoute() {
+  const { id = '' } = useParams()
+  const { search } = useLocation()
+  const query = new URLSearchParams(search)
+  return query.get('legacy') === '1'
+    ? <EntityFields />
+    : <Navigate to={{ pathname: '/admin/entities/' + encodeURIComponent(id), search }} replace />
+}
 
 function LegacyEntityDesignRedirect() {
   const { id = '' } = useParams()
@@ -69,8 +84,8 @@ export default function App() {
               <Route index element={<Navigate to="entities" replace />} />
               <Route path="entities" element={<EntityList />} />
               <Route path="entity-templates" element={<EntityTemplates />} />
-              <Route path="entities/:id" element={<EntityDesign />} />
-              <Route path="entities/:id/fields" element={<EntityFields />} />
+              <Route path="entities/:id" element={<EntityDesignRoute />} />
+              <Route path="entities/:id/fields" element={<EntityFieldsRoute />} />
               <Route path="flows" element={<FlowList />} />
               <Route path="flows/:id" element={<FlowDesign />} />
               <Route path="system" element={<Navigate to="users" replace />} />
@@ -84,7 +99,7 @@ export default function App() {
 
           <Route path="/entity" element={<Navigate to="/admin/entities" replace />} />
           <Route path="/entity/:id" element={<LegacyEntityDesignRedirect />} />
-          <Route path="/entity/:id/fields" element={<EntityFields />} />
+          <Route path="/entity/:id/fields" element={<EntityFieldsRoute />} />
           <Route path="/flows" element={<Navigate to="/admin/flows" replace />} />
           <Route path="/flows/:id" element={<LegacyFlowDesignRedirect />} />
           <Route path="/flows/:id/start" element={<LegacyFlowStartRedirect />} />

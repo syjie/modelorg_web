@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Alert, App, Button, Form, Input } from 'antd'
 
 import { changePassword, fetchMe } from '../../api/auth'
+import PersonalSignature from './PersonalSignature'
 import Icon from '../../components/icons'
 import { useAuthStore } from '../../store/auth'
 import { errorMessage } from '../../utils/error'
@@ -133,6 +134,7 @@ export default function Settings() {
           </Form>
         </section>
 
+        <PersonalSignature />
         {user?.is_super && (
           <section className="v-panel" style={{ padding: 16 }}>
             <div className="v-panel-head">管理端</div>

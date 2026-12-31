@@ -130,6 +130,7 @@ export default function FlowList() {
     if (values.form_mode === 'reference') {
       payload.entity_id = values.entity_id
     } else {
+      payload.managed_design = true
       const fields: FlowInitialFieldInput[] = (values.fields || [])
         .filter((item) => item?.field && item?.label)
         .map((item, index) => ({

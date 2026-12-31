@@ -246,6 +246,7 @@ export function applyLookupWriteback(
       sourceField = rawMapping
     } else if (rawMapping && typeof rawMapping === 'object' && !Array.isArray(rawMapping)) {
       const object = rawMapping as Record<string, unknown>
+      if (object.protect_manual === true) continue
       sourceField = String(object.source || object.source_field || object.field || '')
       overwrite = object.overwrite === true
       operator = String(object.operator || 'replace').trim().toLowerCase()
