@@ -19,6 +19,7 @@ function evaluateNumber(expression: string, values: Record<string, unknown> = {}
 
 describe('formula evaluation', () => {
   it('uses the same identifier types as backend entity and flow formulas', () => {
+    expect(formulaFieldType('calculate')).toBe('number')
     expect(formulaFieldType('lookup')).toBe('number')
     expect(formulaFieldType('member')).toBe('number')
     expect(formulaFieldType('department')).toBe('number')

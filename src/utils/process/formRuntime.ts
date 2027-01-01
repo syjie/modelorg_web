@@ -1,3 +1,4 @@
+import { isFormVisibleField, runtimeFieldType } from '../../components/fields/types'
 import type { EntityFieldDTO } from '../../api/entity'
 import type { ProcessFormJson, ProcessFormRule } from '../../types/process'
 import {
@@ -110,4 +111,14 @@ export const resolveFormRuntimeLayout = (
       labelWidth: desktop.labelWidth,
     },
   }
+}
+
+/** 流程计算式控件有表单公式时展示结果，但仍由运行时规则标记为只读。 */
+export function isFlowFormVisibleField(field: EntityFieldDTO, formJson?: ProcessFormJson): boolean {
+  if (isFormVisibleField(field)) return true
+  if (runtimeFieldType(field) !== 'calculate') return false
+  const formulas = formJson?.designer?.formulas
+  return Array.isArray(formulas) && formulas.some((config) =>
+    isRecord(config) && config.target === field.field,
+  )
 }

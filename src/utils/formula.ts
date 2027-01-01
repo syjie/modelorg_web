@@ -5,6 +5,7 @@ export type FormulaValueType = Exclude<FormulaResultType, ''>
 export function formulaFieldType(type?: string): FormulaValueType {
   const normalized = (type || '').toLowerCase()
   if (normalized === 'number' ||
+    normalized === 'calculate' ||
     normalized === 'lookup' ||
     normalized === 'member' ||
     normalized === 'department') return 'number'

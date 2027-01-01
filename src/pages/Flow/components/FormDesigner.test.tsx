@@ -1167,3 +1167,20 @@ describe('FormDesigner 字段组件库', () => {
     expect(screen.queryByText('公式存在问题')).toBeNull()
   })
 })
+
+it('lets a calculation control be a numeric formula target', () => {
+  render(<AntdApp><FormDesigner value={{
+    rule: [
+      { type: 'number', field: 'qty', title: '数量', props: { formFieldType: 'number' } },
+      { type: 'number', field: 'total', title: '合计', props: { formFieldType: 'calculate' } },
+    ],
+    options: {},
+    designer: { schemaVersion: 1, formulas: [
+      { target: 'total', expression: 'qty * 2', result_type: 'number', scale: 2 },
+    ] },
+  }} onChange={vi.fn()} flowName="计算式" entities={[]} flowNodes={[]} /></AntdApp>)
+  fireEvent.click(screen.getByRole('button', { name: '表单公式' }))
+  expect(screen.getByText('合计 (total)')).toBeTruthy()
+  expect(screen.getByTitle('数量（qty）')).toBeTruthy()
+  expect(screen.queryByText('公式存在问题')).toBeNull()
+})

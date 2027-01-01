@@ -31,7 +31,7 @@ import {
   withdrawFlowInstance,
 } from '../../api/workflow'
 import FieldFormItem from '../../components/fields/FieldFormItem'
-import { isComputedField, isFormVisibleField } from '../../components/fields/types'
+import { isComputedField } from '../../components/fields/types'
 import type { LookupOptionsHandle } from '../../components/fields/useLookupOptions'
 import MasterDetailEditor from '../../components/entity/MasterDetailEditor'
 import FormLayoutRenderer, {
@@ -58,6 +58,7 @@ import {
 import type { FormulaConfig } from '../../utils/formula'
 import {
   mergeFormRuntimeFields,
+  isFlowFormVisibleField,
   resolveFormRuntimeLayout,
 } from '../../utils/process/formRuntime'
 
@@ -162,8 +163,8 @@ export default function InstanceActionPanel({
     [detail.fields, detail.flow.form_json],
   )
   const approvalFields = useMemo(
-    () => runtimeFields.filter((field) => field.status === 1 && isFormVisibleField(field)),
-    [runtimeFields],
+    () => runtimeFields.filter((field) => field.status === 1 && isFlowFormVisibleField(field, detail.flow.form_json)),
+    [runtimeFields, detail.flow.form_json],
   )
   const approvalFieldByCode = useMemo(
     () => new Map(approvalFields.map((field) => [field.field, field])),
@@ -784,8 +785,8 @@ function ResubmitModal({
     [detail.fields, detail.flow.form_json],
   )
   const editableFields = useMemo(
-    () => runtimeFields.filter((field) => field.status === 1 && isFormVisibleField(field)),
-    [runtimeFields],
+    () => runtimeFields.filter((field) => field.status === 1 && isFlowFormVisibleField(field, detail.flow.form_json)),
+    [runtimeFields, detail.flow.form_json],
   )
   const editableFieldByCode = useMemo(
     () => new Map(editableFields.map((field) => [field.field, field])),

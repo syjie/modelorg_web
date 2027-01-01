@@ -125,6 +125,7 @@ const FORMULA_FIELD_TYPES = new Set<FormFieldType>([
   'dataSource',
   'region',
   'number',
+  'calculate',
   'lookup',
   'member',
   'department',

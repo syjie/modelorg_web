@@ -11,7 +11,7 @@ import FieldFormItem from '../../components/fields/FieldFormItem'
 import FormLayoutRenderer, {
   type FormLayoutRendererHandle,
 } from '../../components/forms/FormLayoutRenderer'
-import { isComputedField, isFormVisibleField } from '../../components/fields/types'
+import { isComputedField } from '../../components/fields/types'
 import { useLookupOptions } from '../../components/fields/useLookupOptions'
 import Icon from '../../components/icons'
 import MasterDetailEditor from '../../components/entity/MasterDetailEditor'
@@ -32,6 +32,7 @@ import {
 import type { FormulaConfig } from '../../utils/formula'
 import {
   mergeFormRuntimeFields,
+  isFlowFormVisibleField,
   resolveFormRuntimeLayout,
 } from '../../utils/process/formRuntime'
 
@@ -92,8 +93,8 @@ export default function FlowStart() {
     [detail?.fields, detail?.form_json],
   )
   const fields = useMemo(
-    () => runtimeFields.filter((field) => field.status === 1 && isFormVisibleField(field)),
-    [runtimeFields],
+    () => runtimeFields.filter((field) => field.status === 1 && isFlowFormVisibleField(field, detail?.form_json)),
+    [runtimeFields, detail?.form_json],
   )
   const fieldByCode = useMemo(
     () => new Map(fields.map((field) => [field.field, field])),

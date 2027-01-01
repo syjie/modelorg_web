@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { EntityFieldDTO } from '../../api/entity'
 import type { ProcessFormJson } from '../../types/process'
 import {
+  isFlowFormVisibleField,
   mergeFormRuntimeFields,
   resolveFormRuntimeLayout,
 } from './formRuntime'
@@ -166,4 +167,14 @@ describe('form runtime metadata', () => {
       labelWidth: 160,
     })
   })
+})
+
+it('shows a calculation control only when it has a configured form formula', () => {
+  const field = { ...existingField, field: 'total', props_json: { formFieldType: 'calculate' } }
+  expect(isFlowFormVisibleField(field)).toBe(false)
+  expect(isFlowFormVisibleField(field, {
+    rule: [], options: {}, designer: { schemaVersion: 1, formulas: [
+      { target: 'total', expression: 'amount * 2', result_type: 'number' },
+    ] },
+  })).toBe(true)
 })
