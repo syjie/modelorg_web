@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { Alert, App, Button, Checkbox, Collapse, ConfigProvider, Divider, Drawer, Empty, Form, Input, InputNumber, Modal, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, type ThemeConfig } from 'antd'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { EntityFieldDTO, EntityListItem, EntityRelationDTO, LayoutFieldDTO } from '../../api/entity'
@@ -7,6 +7,7 @@ import { type DraftDesign, type DesignPlan, type EntityDraft, type OwnedSubtable
 import { ApiError } from '../../api/http'
 import { fetchRoles, fetchDepts, fetchUserList, type DeptOption, type UserDTO, type RoleDTO } from '../../api/system'
 import FieldInput from '../../components/fields/FieldInput'
+import Icon from '../../components/icons'
 import { ENTITY_COMPONENTS, entityComponentOf, type EntityComponent } from '../../components/fields/entityComponents'
 import { FieldEditorModal } from './EntityFieldsPanel'
 import { isComputedField } from '../../components/fields/types'
@@ -17,7 +18,7 @@ import EntityCanvasPreview from './EntityCanvasPreview'
 import RuleDesigner from '../../components/design/RuleDesigner'
 import FormulaEditor from '../../components/design/FormulaEditor'
 import { useUndoRedo } from '../../hooks/useUndoRedo'
-import { canvasLayout, editSiblings, removeCanvasField, equalizeCanvasRow, entityLayout, fieldNode, placeBeside, updateCanvasLayout } from '../../utils/entityCanvasLayout'
+import { canvasLayout, canvasParentOf, canvasRowBounds, canPlaceCanvasNode, editSiblings, removeCanvasField, equalizeCanvasRow, entityLayout, fieldNode, insertCanvasNode, moveCanvasNode, placeCanvasRow, updateCanvasLayout, type CanvasDropPosition } from '../../utils/entityCanvasLayout'
 import { collectLayoutFields, createLayoutContainerNode, dissolveLayoutNode, findLayoutNode, findLayoutNodeByField, insertLayoutNode, renameLayoutField, removeLayoutField, updateLayoutNode, type FormLayout, type FormLayoutNode } from '../../utils/process/formLayout'
 import { serialPreview } from '../../utils/serialPreview'
 import { shiftDecimalText } from '../../utils/decimal'
@@ -31,7 +32,17 @@ import './entityCanvas.css'
 
 type Device = 'desktop' | 'mobile'
 type DragItem = { component: string } | { field: number } | { node: string }
-type DropPosition = 'before' | 'after' | 'left' | 'right'
+const LAYOUT_DRAG_TYPE = 'application/modelorg-layout'
+const dropLabels: Record<CanvasDropPosition, string> = {
+  before: '在上方插入新行', after: '在下方插入新行', left: '左侧并排插入', right: '右侧并排插入',
+}
+interface DropHint {
+  container?: string
+  target?: string
+  position: CanvasDropPosition
+  marker?: { left: number; top: number; width: number; height: number }
+}
+const isFullRowField = (type?: string) => type === 'richtext' || type === 'masterDetail'
 const widthOptions = [
   { value: 6, label: '1/4' }, { value: 8, label: '1/3' }, { value: 12, label: '1/2' },
   { value: 16, label: '2/3' }, { value: 18, label: '3/4' }, { value: 24, label: '整行' },
@@ -126,12 +137,17 @@ export default function EntityCanvas() {
   const [projectionOpen, setProjectionOpen] = useState(false)
   const [aggregateFields, setAggregateFields] = useState<EntityFieldDTO[]>([])
   const [activeSections, setActiveSections] = useState<Record<string, string>>({})
+  const dragItem = useRef<DragItem>()
+  const [dragging, setDragging] = useState(false)
+  const [dropHint, setDropHint] = useState<DropHint>()
+  const [subtableDrop, setSubtableDrop] = useState<number>()
+  const [resizePreview, setResizePreview] = useState<{ id: string; span: number }>()
   const translation = useDesignTranslation()
   const manualNames = useRef(new Set<number>())
   const knownNewFields = useRef(new Set<number>())
   const newOptionValues = useRef(new Set<string>())
   const design = draft?.design_json
-  const tree = design && canvasLayout(design)
+  const tree = useMemo(() => design && canvasLayout(design), [design])
   const selectedNode = tree && selected ? findLayoutNode(tree, selected) : null
   const parentSelectedField = design?.fields.find(field => selectedNode?.type === 'field' ? field.field === selectedNode.field : selected === 'field_' + field.id)
   const childSelection = design?.owned_subtables?.find(item => item.field_id === selectedChild?.parentFieldId)
@@ -300,20 +316,49 @@ export default function EntityCanvas() {
     const parent = design.fields.find(item => item.id === owner.field_id)
     if (parent) selectColumn(parent, field)
   }
-  const insert = (drag: DragItem, target?: string, position?: DropPosition, container?: string) => {
+  const draggedNode = (item: DragItem) => {
+    if ('node' in item) return findLayoutNode(tree, item.node)
+    if ('field' in item) {
+      const field = design.fields.find(entry => entry.id === item.field)
+      return field && findLayoutNodeByField(tree, field.field)
+    }
+  }
+
+  const dragNodeType = (item: DragItem): FormLayoutNode['type'] | undefined => {
+    const existing = draggedNode(item)
+    if (existing) return existing.type
+    if ('field' in item) return design.fields.some(field => field.id === item.field && field.status === 1) ? 'field' : undefined
+    if ('component' in item) {
+      const component = ENTITY_COMPONENTS.find(entry => entry.key === item.component)
+      if (component && !component.unavailable) return component.type ? 'field' : component.key === 'tabs' ? 'tabs' : 'group'
+    }
+  }
+
+  const acceptsDrag = (item: DragItem, container?: string) => {
+    const type = dragNodeType(item)
+    return !!type && canPlaceCanvasNode(tree, type, container, draggedNode(item)?.id)
+  }
+
+  const insert = (drag: DragItem, target?: string, position: CanvasDropPosition = 'after', container?: string, fromDrag = false) => {
     if (!canWrite) return
-    let next = tree
+    const existing = draggedNode(drag)
+    if ('field' in drag && existing && !fromDrag) { pick(existing.id); return }
+    const destination = target ? canvasParentOf(tree, target) : container
+    if (!acceptsDrag(drag, destination)) { message.warning('该组件不能放入当前容器'); return }
+    const placement = { target, position, container: destination, mobile: device === 'mobile' }
+    if (existing) {
+      const next = moveCanvasNode(tree, existing.id, placement)
+      if (next !== tree) { changeTree(next); pick(existing.id) }
+      return
+    }
+
     let nextDesign = design
     let node: FormLayoutNode
     if ('component' in drag) {
       const component = ENTITY_COMPONENTS.find(item => item.key === drag.component)
       if (!component || component.unavailable) return
       if (!component.type) {
-        if (container) {
-          const parent = findLayoutNode(next, container)
-          if (component.key === 'tabs' || parent?.type === 'group' && component.key !== 'description') { message.warning('该布局组件不能放入当前容器'); return }
-        }
-        node = createLayoutContainerNode(component.key === 'tabs' ? 'tabs' : 'group', next)
+        node = createLayoutContainerNode(component.key === 'tabs' ? 'tabs' : 'group', tree)
         if (node.type === 'group' && component.key === 'description') node = { ...node, title: '说明文字', description: '请输入说明文字' }
       } else {
         const field = newField(nextDesign, component)
@@ -332,29 +377,13 @@ export default function EntityCanvas() {
         }
         node = fieldNode(field)
       }
-    } else {
-      const field = 'field' in drag ? design.fields.find(item => item.id === drag.field) : undefined
-      const existing = 'node' in drag ? findLayoutNode(next, drag.node) : field ? findLayoutNodeByField(next, field.field) : null
-      if ('field' in drag && existing) { pick(existing.id); return }
-      if (existing) {
-        if (existing.id === target || existing.type !== 'field') return
-        node = existing
-        next = removeCanvasField(next, existing.field)
-      } else if (field && field.status === 1) node = fieldNode(field)
-      else return
-    }
-    if (target) {
-      const targetNode = findLayoutNode(next, target)
-      const fullRow = (item: FormLayoutNode | null | undefined) => item?.type === 'field' && nextDesign.fields.some(field => field.field === item.field && ['richtext', 'masterDetail'].includes(field.type))
-      if (fullRow(node) || fullRow(targetNode)) position = 'after'
-      if (position === 'left' || position === 'right') next = placeBeside(next, target, node, position === 'right')
-      else next = editSiblings(next, target, (nodes, index) => {
-        const at = index + (position === 'before' ? 0 : 1)
-        return [...nodes.slice(0, at), { ...node, span: 24 }, ...nodes.slice(at)]
-      })
-    } else next = insertLayoutNode(next, node, container)
-    changeTree(next, nextDesign)
-    pick(node.id)
+    } else if ('field' in drag) {
+      const field = design.fields.find(item => item.id === drag.field && item.status === 1)
+      if (!field) return
+      node = fieldNode(field)
+    } else return
+    const next = insertCanvasNode(tree, node, placement)
+    if (next !== tree) { changeTree(next, nextDesign); pick(node.id) }
   }
 
   const clickComponent = (component: EntityComponent) => {
@@ -372,25 +401,127 @@ export default function EntityCanvas() {
     insert({ component: component.key }, container ? undefined : selectedNode?.id, 'after', container)
   }
 
+  const clearDrag = () => {
+    dragItem.current = undefined
+    setDragging(false)
+    setDropHint(undefined)
+    setSubtableDrop(undefined)
+  }
+
   const setDrag = (event: DragEvent, payload: DragItem) => {
     event.stopPropagation()
-    event.dataTransfer.setData('application/modelorg-layout', serialize(payload))
-    event.dataTransfer.effectAllowed = 'copyMove'
+    if (!canWrite || resizePreview) { event.preventDefault(); return }
+    dragItem.current = payload
+    setDragging(true)
+    event.dataTransfer.setData(LAYOUT_DRAG_TYPE, serialize(payload))
+    event.dataTransfer.effectAllowed = draggedNode(payload) ? 'move' : 'copy'
   }
-  const drop = (event: DragEvent, target?: string, container?: string) => {
-    event.preventDefault(); event.stopPropagation()
-    const raw = event.dataTransfer.getData('application/modelorg-layout')
-    if (!raw) return
-    const item = JSON.parse(raw) as DragItem
-    let position: DropPosition = 'after'
-    if (target) {
-      const box = event.currentTarget.getBoundingClientRect()
-      const horizontal = (event.clientX - box.left) / box.width
-      const vertical = (event.clientY - box.top) / box.height
-      position = vertical < 0.22 ? 'before' : vertical > 0.78 ? 'after' : horizontal < 0.5 ? 'left' : 'right'
+
+  const getDropHint = (event: DragEvent<HTMLElement>, nodes: FormLayoutNode[], container?: string): DropHint | undefined => {
+    const source = dragItem.current
+    if (!canWrite || !source || !acceptsDrag(source, container)) return
+    const grid = event.currentTarget
+    const gridBox = grid.getBoundingClientRect()
+    const tail = grid.querySelector<HTMLElement>(':scope > .ec-drop-tail')
+    const tailBox = tail?.getBoundingClientRect()
+    if (tailBox && (!nodes.length || event.clientY >= tailBox.top)) {
+      return { container, position: 'after' }
     }
-    insert(item, target, position, container)
+
+    // Use the entire grid as a drop surface, including the gaps and unused space in a row.
+    const targets = Array.from(grid.children).filter((child): child is HTMLElement =>
+      child instanceof HTMLElement && !!child.dataset.layoutNode)
+    const distance = (box: DOMRect) => {
+      const dx = Math.max(box.left - event.clientX, event.clientX - box.right, 0)
+      const dy = Math.max(box.top - event.clientY, event.clientY - box.bottom, 0)
+      return dx * dx + dy * dy
+    }
+    const nearest = targets.map(element => ({ id: element.dataset.layoutNode, box: element.getBoundingClientRect() }))
+      .reduce<{ id?: string; box: DOMRect } | undefined>((best, target) =>
+        !best || distance(target.box) < distance(best.box) ? target : best, undefined)
+    const sourceNode = draggedNode(source)
+    if (!nearest?.id || nearest.id === sourceNode?.id) return
+    const index = nodes.findIndex(node => node.id === nearest.id)
+    if (index < 0) return
+    const target = nodes[index]
+    const sourceField = 'field' in source ? design.fields.find(field => field.id === source.field)
+      : sourceNode?.type === 'field' ? design.fields.find(field => field.field === sourceNode.field) : undefined
+    const sourceComponent = 'component' in source ? ENTITY_COMPONENTS.find(item => item.key === source.component) : undefined
+    const sourceType = sourceField?.type || sourceComponent?.type
+    const { start, end } = canvasRowBounds(nodes, index)
+    const row = nodes.slice(start, end)
+    const remaining = row.filter(node => node.id !== sourceNode?.id)
+    const canShare = device === 'desktop' && target.type === 'field' && !!sourceType && !isFullRowField(sourceType)
+      && remaining.length < 4 && remaining.every(node =>
+        node.type === 'field' && !isFullRowField(design.fields.find(field => field.field === node.field)?.type))
+    const box = nearest.box
+    const vertical = event.clientY - box.top
+    const edge = Math.min(24, box.height * 0.24)
+    let position: CanvasDropPosition
+    if (!canShare) position = vertical < box.height / 2 ? 'before' : 'after'
+    else if (vertical < edge) position = 'before'
+    else if (vertical > box.height - edge) position = 'after'
+    else position = event.clientX < box.left + box.width / 2 ? 'left' : 'right'
+    const side = position === 'left' || position === 'right'
+    return {
+      container, target: target.id, position,
+      marker: {
+        left: side ? (position === 'left' ? box.left : box.right) - gridBox.left : 0,
+        top: (position === 'after' ? box.bottom : box.top) - gridBox.top,
+        width: side ? 0 : gridBox.width,
+        height: side ? box.height : 0,
+      },
+    }
   }
+
+  const overGrid = (event: DragEvent<HTMLElement>, nodes: FormLayoutNode[], container?: string) => {
+    if (!canWrite || !dragItem.current || !acceptsDrag(dragItem.current, container)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const hint = getDropHint(event, nodes, container)
+    event.dataTransfer.dropEffect = hint ? (draggedNode(dragItem.current) ? 'move' : 'copy') : 'none'
+    setSubtableDrop(undefined)
+    setDropHint(current => serialize(current) === serialize(hint) ? current : hint)
+  }
+
+  const dropOnGrid = (event: DragEvent<HTMLElement>, nodes: FormLayoutNode[], container?: string) => {
+    if (!canWrite || !dragItem.current || !acceptsDrag(dragItem.current, container)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const hint = getDropHint(event, nodes, container)
+    const item = dragItem.current
+    clearDrag()
+    if (hint) insert(item, hint.target, hint.position, container, true)
+  }
+
+  const overContainer = (event: DragEvent<HTMLElement>, container: string, tabsId?: string) => {
+    const item = dragItem.current
+    if (!canWrite || !item || !acceptsDrag(item, container)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = draggedNode(item) ? 'move' : 'copy'
+    if (tabsId) setActiveSections(state => state[tabsId] === container ? state : { ...state, [tabsId]: container })
+    setSubtableDrop(undefined)
+    setDropHint(current => current?.container === container && !current.target ? current : { container, position: 'after' })
+  }
+
+  const dropIntoContainer = (event: DragEvent<HTMLElement>, container: string, tabsId?: string) => {
+    const item = dragItem.current
+    if (!canWrite || !item || !acceptsDrag(item, container)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (tabsId) setActiveSections(state => ({ ...state, [tabsId]: container }))
+    clearDrag()
+    insert(item, undefined, 'after', container, true)
+  }
+
+  const leaveContainer = (event: DragEvent<HTMLElement>, container?: string) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+    setDropHint(current => current?.container === container ? undefined : current)
+  }
+
+  const isContainerTarget = (container: string | undefined) =>
+    !!dropHint && dropHint.container === container && !dropHint.target
 
   const updateField = (field: EntityFieldDTO, relation?: EntityRelationDTO, replaceRelation = false) => {
     if (selectedChild && childSelection) {
@@ -497,7 +628,7 @@ export default function EntityCanvas() {
     }
     const node = fieldNode(copy)
     const target = findLayoutNodeByField(tree, field.field)
-    const next = target ? editSiblings(tree, target.id, (nodes, index) => [...nodes.slice(0, index + 1), node, ...nodes.slice(index + 1)]) : insertLayoutNode(tree, node)
+    const next = target ? placeCanvasRow(tree, target.id, node, true) : insertLayoutNode(tree, node)
     changeTree(next, nextDesign)
     pick(node.id)
   }
@@ -562,15 +693,28 @@ export default function EntityCanvas() {
       const order = new Map(sorted.map((item, index) => [item.id, index + 1]))
       changeSubtable({ ...owner, design: { ...owner.design, fields: owner.design.fields.map(item => ({ ...item, sort: order.get(item.id) || item.sort })) } })
     }
-    return <div className="ec-subtable-designer" onDragOver={event => { event.preventDefault(); event.stopPropagation() }} onDrop={event => {
-      event.preventDefault(); event.stopPropagation()
-      const raw = event.dataTransfer.getData('application/modelorg-layout')
-      if (!raw) return
-      const item = JSON.parse(raw) as DragItem
-      if ('component' in item) {
-        const component = ENTITY_COMPONENTS.find(entry => entry.key === item.component)
-        if (component) addColumn(owner, component)
+    return <div className={'ec-subtable-designer' + (subtableDrop === field.id ? ' is-drop-target' : '')} onDragOver={event => {
+      const item = dragItem.current
+      if (item && 'component' in item && ENTITY_COMPONENTS.some(component => component.key === item.component
+        && component.type && !['richtext', 'stat', 'masterDetail', 'signature'].includes(component.key))) {
+        event.preventDefault(); event.stopPropagation()
+        event.dataTransfer.dropEffect = 'copy'
+        setDropHint(undefined)
+        setSubtableDrop(field.id)
+      } else if (Array.from(event.dataTransfer.types).includes('application/modelorg-detail-column')) {
+        event.preventDefault(); event.stopPropagation()
       }
+    }} onDragLeave={event => {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+      setSubtableDrop(current => current === field.id ? undefined : current)
+    }} onDrop={event => {
+      const item = dragItem.current
+      if (!item || !('component' in item)) return
+      const component = ENTITY_COMPONENTS.find(entry => entry.key === item.component)
+      if (!component?.type || ['richtext', 'stat', 'masterDetail', 'signature'].includes(component.key)) return
+      event.preventDefault(); event.stopPropagation()
+      clearDrag()
+      addColumn(owner, component)
     }}>
       <div className="ec-subtable-columns">
         {columns.map(column => <div className={'ec-subtable-column' + (selectedChild?.parentFieldId === field.id && selectedChild.fieldId === column.id ? ' selected' : '')}
@@ -602,22 +746,27 @@ export default function EntityCanvas() {
         }}>＋</Button>
       </div>
       {!columns.length && <div className="ec-drop-empty">从组件库拖入明细列</div>}
+      {subtableDrop === field.id && <span className="ec-detail-drop-hint">添加明细列</span>}
       <Button type="link" disabled>＋ 添加一行</Button>
     </div>
   }
 
+  const draggingNodeId = dragging && dragItem.current ? draggedNode(dragItem.current)?.id : undefined
+
   const renderNodes = (nodes: FormLayoutNode[], container?: string): ReactNode => <div className="ec-grid" data-device={device}
-    onDragOver={event => event.preventDefault()} onDrop={event => drop(event, undefined, container)}>
+    onDragOver={event => overGrid(event, nodes, container)} onDrop={event => dropOnGrid(event, nodes, container)}
+    onDragLeave={event => leaveContainer(event, container)}>
     {nodes.map(node => {
       const field = node.type === 'field' ? design.fields.find(item => item.field === node.field) : undefined
       const active = selected === node.id
-      if (node.type === 'field') return <div key={node.id} className={'ec-field' + (active ? ' selected' : '')} style={{ gridColumn: 'span ' + (node.span || 24) }}
+      const source = draggingNodeId === node.id
+      const span = resizePreview?.id === node.id ? resizePreview.span : node.span || 24
+      if (node.type === 'field') return <div key={node.id} data-layout-node={node.id}
+        className={'ec-field' + (active ? ' selected' : '') + (source ? ' is-dragging' : '')}
+        style={{ gridColumn: 'span ' + span }}
         role="button" tabIndex={0} aria-pressed={active} onClick={event => { event.stopPropagation(); pick(node.id) }}
         onKeyDown={event => { if (event.key === 'Enter') pick(node.id) }} draggable={canWrite && !!field}
-        onDragStart={event => setDrag(event, { node: node.id })}
-        onDragOver={event => { event.preventDefault(); event.stopPropagation(); event.currentTarget.classList.add('drop-target') }}
-        onDragLeave={event => event.currentTarget.classList.remove('drop-target')}
-        onDrop={event => { event.currentTarget.classList.remove('drop-target'); drop(event, node.id) }}>
+        onDragStart={event => setDrag(event, { node: node.id })}>
         <div className="ec-label">{field?.label || '标题'} {field?.validate_json?.required && <span className="required">*</span>} {design.entity.title_field === node.field && <span className="ec-star">☆</span>}
           {active && canWrite && <Space size={0} className="ec-field-actions">
             <Button size="small" type="text" aria-label="上移" onClick={event => { event.stopPropagation(); move(node.id, -1) }}>↑</Button>
@@ -632,35 +781,81 @@ export default function EntityCanvas() {
             : <Input disabled placeholder="请输入标题" />}
         </div>
         {active && canWrite && device === 'desktop' && <span className="ec-resize-handle" role="separator" aria-label="调整字段宽度" aria-orientation="vertical"
-          onPointerDown={event => {
+          title="拖动调整宽度" onPointerDown={event => {
             event.stopPropagation(); event.preventDefault()
             const start = event.clientX
-            const parent = event.currentTarget.closest('.ec-grid')?.getBoundingClientRect()
-            if (!parent) return
+            const handle = event.currentTarget
+            const parent = handle.closest('.ec-grid')?.getBoundingClientRect()
+            if (!parent?.width) return
             const initial = node.span || 24
-            const finish = (end: PointerEvent) => {
-              const desired = initial + 24 * (end.clientX - start) / parent.width
-              const snapped = widthOptions.reduce((a, b) => Math.abs(a.value - desired) < Math.abs(b.value - desired) ? a : b).value
-              changeTree(updateLayoutNode(tree, node.id, current => ({ ...current, span: snapped })))
+            const nextSpan = (clientX: number) => {
+              const desired = initial + 24 * (clientX - start) / parent.width
+              return Math.max(1, Math.min(24, Math.round(desired)))
             }
-            window.addEventListener('pointerup', finish, { once: true })
-          }} />}
+            setResizePreview({ id: node.id, span: initial })
+            handle.setPointerCapture(event.pointerId)
+            const move = (moveEvent: PointerEvent) => setResizePreview({ id: node.id, span: nextSpan(moveEvent.clientX) })
+            const cleanup = () => {
+              handle.removeEventListener('pointermove', move)
+              handle.removeEventListener('pointerup', finish)
+              handle.removeEventListener('pointercancel', cleanup)
+              handle.removeEventListener('lostpointercapture', cleanup)
+              setResizePreview(undefined)
+            }
+            const finish = (end: PointerEvent) => {
+              const width = nextSpan(end.clientX)
+              cleanup()
+              if (width !== initial) changeTree(updateLayoutNode(tree, node.id, current => ({ ...current, span: width })))
+            }
+            handle.addEventListener('pointermove', move)
+            handle.addEventListener('pointerup', finish)
+            handle.addEventListener('pointercancel', cleanup)
+            handle.addEventListener('lostpointercapture', cleanup)
+          }}><span className="ec-resize-value">{span}/24</span></span>}
       </div>
-      return <section key={node.id} className={'ec-container' + (active ? ' selected' : '')} style={{ gridColumn: '1 / -1' }} onClick={event => { event.stopPropagation(); pick(node.id) }}>
-        {node.type === 'tabs' || node.type === 'steps' ? <Tabs activeKey={activeSections[node.id] || node.sections[0]?.id}
+      const isTabs = node.type === 'tabs' || node.type === 'steps'
+      const groupTitle = isTabs ? (node.type === 'tabs' ? '标签页' : '分步骤')
+        : node.type === 'grid' ? '分栏' : node.type === 'table' ? '表格布局' : node.title
+      const hasChildren = node.type === 'collapse' || node.type === 'grid'
+        || node.type === 'group' && node.description === undefined && !node.reference
+      return <section key={node.id} data-layout-node={node.id}
+        className={'ec-container' + (active ? ' selected' : '') + (source ? ' is-dragging' : '')}
+        style={{ gridColumn: '1 / -1' }} onClick={event => { event.stopPropagation(); pick(node.id) }}>
+        <div className={'ec-container-head' + (isContainerTarget(node.id) ? ' is-drop-target' : '')}
+          draggable={canWrite} onDragStart={event => setDrag(event, { node: node.id })}
+          title={canWrite ? '拖动整个' + groupTitle : undefined}
+          onDragOver={hasChildren ? event => overContainer(event, node.id) : undefined}
+          onDragLeave={hasChildren ? event => leaveContainer(event, node.id) : undefined}
+          onDrop={hasChildren ? event => dropIntoContainer(event, node.id) : undefined}>
+          {canWrite && <span className="ec-container-grip" aria-hidden="true"><Icon name="drag_indicator" size={18} /></span>}
+          <h4>{groupTitle}</h4>
+          {node.type === 'group' && node.reference && <Tag>实时引用</Tag>}
+          {isContainerTarget(node.id) && <span className="ec-container-target-label">放入当前分组</span>}
+        </div>
+        {isTabs ? <Tabs activeKey={activeSections[node.id] || node.sections[0]?.id}
           onChange={key => { setActiveSections(state => ({ ...state, [node.id]: key })); pick(node.id) }}
           items={node.sections.map(section => ({
-            key: section.id, label: <span onDragEnter={() => setActiveSections(state => ({ ...state, [node.id]: section.id }))}>{section.title}</span>, children: renderNodes(section.children, section.id),
+            key: section.id,
+            label: <span className={'ec-tab-drop-label' + (isContainerTarget(section.id) ? ' is-drop-target' : '')}
+              title={canWrite ? '拖入此标签页' : undefined}
+              onDragEnter={event => overContainer(event, section.id, node.id)}
+              onDragOver={event => overContainer(event, section.id, node.id)}
+              onDragLeave={event => leaveContainer(event, section.id)}
+              onDrop={event => dropIntoContainer(event, section.id, node.id)}>{section.title}</span>,
+            children: renderNodes(section.children, section.id),
           }))} /> : node.type === 'table' ? <Alert message="旧版表格布局" />
-            : <>
-              {node.type === 'group' && node.reference ? <div><span>{node.title}</span><Tag>实时引用</Tag><Input disabled placeholder="随关联记录实时展示" /></div> : node.type === 'group' && node.description !== undefined ? <div style={{ whiteSpace: 'pre-wrap' }}>{node.description}</div> : <>
-                <h4>{node.type === 'grid' ? '分栏' : node.title}</h4>
-                {renderNodes(node.children, node.id)}
-              </>}
-            </>}
+            : node.type === 'group' && node.reference ? <Input disabled placeholder="随关联记录实时展示" />
+              : node.type === 'group' && node.description !== undefined ? <div style={{ whiteSpace: 'pre-wrap' }}>{node.description}</div>
+                : renderNodes(node.children, node.id)}
       </section>
     })}
-    {!nodes.length && <div className="ec-drop-empty" style={{ gridColumn: '1 / -1' }} onDragOver={event => event.preventDefault()} onDrop={event => drop(event, undefined, container)}>拖入组件</div>}
+    {canWrite && <div className={'ec-drop-tail' + (!nodes.length ? ' ec-drop-empty' : '') + (isContainerTarget(container) ? ' is-drop-target' : '')}>
+      {container ? '拖入组件或现有字段' : nodes.length ? '拖到表单外层另起一行' : '从组件库拖入组件'}
+    </div>}
+    {dropHint && dropHint.container === container && dropHint.target && dropHint.marker && <div
+      className={'ec-drop-indicator ' + dropHint.position} style={dropHint.marker}>
+      <span>{dropLabels[dropHint.position]}</span>
+    </div>}
   </div>
 
   const fieldProps = (patch: Record<string, unknown>) => selectedField && updateField({ ...selectedField, props_json: { ...selectedField.props_json, ...patch } })
@@ -1033,7 +1228,7 @@ export default function EntityCanvas() {
       onChange={column_summary => fieldProps({ column_summary })} /></Form.Item>}
     {selectedChild && <Form.Item label="列宽"><InputNumber min={80} max={800} value={Number(selectedField.props_json?.column_width || 148)} onChange={value => fieldProps({ column_width: value || 148 })} /></Form.Item>}
     {!selectedChild && selectedNode?.type === 'field' && <Form.Item label="宽度" style={{ marginTop: 8 }}>
-      <Select value={selectedNode.span || 24} options={widthOptions}
+      <Select value={selectedNode.span || 24} options={widthOptions.some(option => option.value === (selectedNode.span || 24)) ? widthOptions : [...widthOptions, { value: selectedNode.span || 24, label: (selectedNode.span || 24) + '/24' }]}
         onChange={span => changeTree(updateLayoutNode(tree, selectedNode.id, node => ({ ...node, span })))} />
       <Button size="small" onClick={() => changeTree(equalizeCanvasRow(tree, selectedNode.id))}>等分本行</Button>
     </Form.Item>}
@@ -1197,7 +1392,7 @@ export default function EntityCanvas() {
   </Form></div>
 
   const oldMobile = entityLayout(design, 'mobile')?.schema_json?.fields
-  return <div className="ec-page">
+  return <div className="ec-page" onDragEnd={clearDrag}>
     {projectionOpen && selectedField && <LookupProjectionDialog sources={lookupFields} targets={activeDesign.fields}
       existingTargets={Object.keys(selectedRelation?.writeback_json || {})} child={!!selectedChild} onClose={() => setProjectionOpen(false)} onAdd={addLookupProjections} />}
     <header className="ec-header">
@@ -1231,8 +1426,9 @@ export default function EntityCanvas() {
         </div>
         <div className="ec-paper-scroll">
           {oldMobile && oldMobile.length > 0 && <Alert type="info" message="此实体拥有旧版手机布局。现有业务布局仍保留，可在兼容维护中查看。" style={{ marginBottom: 12 }} />}
-          <div className={'ec-paper' + (device === 'mobile' ? ' mobile' : '')}>
+          <div className={'ec-paper' + (device === 'mobile' ? ' mobile' : '') + (dragging ? ' is-dragging' : '')}>
             <h2 onClick={() => { setSelected(undefined); setSelectedChild(undefined) }}>{design.entity.name}</h2>
+            {canWrite && <div className="ec-layout-hint">{device === 'desktop' ? '左右并排，上下换行；拖动容器标题调整位置，字段可拖入其他容器' : '拖动字段或容器标题调整位置'}</div>}
             {renderNodes(tree.nodes)}
           </div>
         </div>

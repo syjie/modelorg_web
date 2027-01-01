@@ -450,6 +450,11 @@ export function fetchFlowDefinitions(params: FlowDefinitionListParams): Promise<
   return http.get('/admin/flows/definitions', { params })
 }
 
+/** 应用端可发起的流程定义，服务端按已发布状态及角色菜单授权过滤。 */
+export function fetchRuntimeFlowDefinitions(params: FlowDefinitionListParams): Promise<FlowDefinitionListResult> {
+  return http.get('/flow/definitions', { params })
+}
+
 export function fetchFlowDefinitionDetail(id: number): Promise<FlowDefinitionDetailDTO> {
   return http.get(`/admin/flows/definitions/${id}`)
 }

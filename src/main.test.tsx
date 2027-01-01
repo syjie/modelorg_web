@@ -64,7 +64,7 @@ describe('根组件 antd App 上下文', () => {
       nickname: '超级管理员',
       is_super: true,
     })
-    vi.mocked(fetchMenuTree).mockResolvedValue([])
+    vi.mocked(fetchMenuTree).mockResolvedValue([{ id: 1, parent_id: 0, title: '工作台', path: '/app', icon: 'home', sort: 0, status: 1, target_type: 'page', target_key: 'workbench', target_id: 0 }])
     vi.mocked(fetchUnreadMessageCount).mockResolvedValue({ count: 0 })
     vi.mocked(fetchDashboardSummary).mockResolvedValue({
       stats: { published_entities: 0, published_flows: 0, pending_tasks: 0, unread_messages: 0 },

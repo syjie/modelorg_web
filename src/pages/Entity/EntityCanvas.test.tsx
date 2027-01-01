@@ -2,11 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { App } from 'antd'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchAdminEntityDetail, fetchEntities } from '../../api/entity'
+import { fetchAdminEntityDetail, fetchEntities, type EntityFieldDTO } from '../../api/entity'
 import { openEntityDraft, saveEntityDraft, type EntityDraft } from '../../api/entityDraft'
 import { fetchRoles } from '../../api/system'
 import EntityCanvas from './EntityCanvas'
 import { ENTITY_COMPONENTS } from '../../components/fields/entityComponents'
+import { updateCanvasLayout } from '../../utils/entityCanvasLayout'
+import type { FormLayout } from '../../utils/process/formLayout'
 import * as designTranslation from '../../utils/designTranslation'
 
 vi.mock('../../api/entity', async (load) => ({
@@ -70,15 +72,17 @@ describe('三栏实体设计器', () => {
     vi.mocked(fetchRoles).mockResolvedValue({ list: [] })
     vi.mocked(fetchEntities).mockResolvedValue({ list: [], total: 0 })
     vi.mocked(saveEntityDraft).mockImplementation(async current => ({ ...current, revision: current.revision + 1 }))
-    vi.spyOn(designTranslation, 'translateDesignText').mockResolvedValue({ code: 'tooling_return_location' })
+    const translate = vi.spyOn(designTranslation, 'translateDesignText').mockResolvedValue({ code: 'tooling_return_location' })
     render(<App><MemoryRouter initialEntries={['/admin/entities/42']}><Routes>
       <Route path="/admin/entities/:id" element={<EntityCanvas />} />
     </Routes></MemoryRouter></App>)
     fireEvent.click(await screen.findByRole('button', { name: '单行文本' }))
     const source = screen.getByDisplayValue('单行文本')
     fireEvent.change(source, { target: { value: '工装归还地点' } })
+    expect(translate).not.toHaveBeenCalled()
     fireEvent.blur(source)
     await screen.findByDisplayValue('tooling_return_location')
+    expect(translate).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
     await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())
     const stored = vi.mocked(saveEntityDraft).mock.calls[0][0].design_json
@@ -106,6 +110,170 @@ describe('三栏实体设计器', () => {
     await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())
     const stored = vi.mocked(saveEntityDraft).mock.calls[0][0].design_json
     expect(stored.fields[0].options_json?.[0]).toEqual({ label: '待审批', value: 'pending_approval' })
+  })
+
+  it('拖入字段时显示实际并排或新行落点，重新拖动时保持已有字段', async () => {
+    vi.mocked(fetchAdminEntityDetail).mockResolvedValue(draft.design_json)
+    vi.mocked(openEntityDraft).mockResolvedValue(draft)
+    vi.mocked(fetchRoles).mockResolvedValue({ list: [] })
+    vi.mocked(fetchEntities).mockResolvedValue({ list: [], total: 0 })
+    vi.mocked(saveEntityDraft).mockImplementation(async current => ({ ...current, revision: current.revision + 1 }))
+    const { container } = render(<App><MemoryRouter initialEntries={['/admin/entities/42']}><Routes>
+      <Route path="/admin/entities/:id" element={<EntityCanvas />} />
+    </Routes></MemoryRouter></App>)
+    fireEvent.click(await screen.findByRole('button', { name: '单行文本' }))
+    const grid = container.querySelector<HTMLElement>('.ec-grid')!
+    const fields = () => [...grid.querySelectorAll<HTMLElement>(':scope > .ec-field')]
+    const tail = () => grid.querySelector<HTMLElement>(':scope > .ec-drop-tail')!
+    const box = (element: HTMLElement, x: number, y: number, width: number, height: number) =>
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(x, y, width, height))
+    box(grid, 0, 0, 600, 400)
+    box(fields()[0], 0, 0, 600, 80)
+    box(tail(), 0, 92, 600, 46)
+    const transfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
+    const drag = (type: string, target: Element, x: number, y: number) =>
+      fireEvent(target, Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        dataTransfer: transfer, clientX: x, clientY: y,
+      }))
+    drag('dragstart', screen.getByRole('button', { name: '数字' }), 0, 0)
+    drag('dragover', fields()[0], 580, 40)
+    expect(screen.getByText('右侧并排插入')).toBeTruthy()
+    drag('drop', fields()[0], 580, 40)
+    expect(fields().map(field => field.style.gridColumn)).toEqual(['span 12', 'span 12'])
+
+    box(fields()[0], 0, 0, 297, 80)
+    box(fields()[1], 303, 0, 297, 80)
+    drag('dragstart', screen.getByRole('button', { name: '日期' }), 0, 0)
+    drag('dragover', fields()[1], 450, 5)
+    expect(screen.getByText('在上方插入新行')).toBeTruthy()
+    drag('drop', fields()[1], 450, 5)
+    expect(fields().map(field => field.style.gridColumn)).toEqual(['span 24', 'span 12', 'span 12'])
+    expect(fields()[0].textContent).toContain('日期')
+
+    box(fields()[0], 0, 0, 600, 80)
+    box(fields()[1], 0, 92, 297, 80)
+    box(fields()[2], 303, 92, 297, 80)
+    box(tail(), 0, 184, 600, 46)
+    drag('dragstart', fields()[1], 0, 0)
+    drag('dragover', tail(), 300, 200)
+    expect(tail().classList.contains('is-drop-target')).toBe(true)
+    drag('drop', tail(), 300, 200)
+    expect(fields().map(field => field.style.gridColumn)).toEqual(['span 24', 'span 24', 'span 24'])
+    expect(fields()[2].textContent).toContain('单行文本')
+    expect(grid.querySelector('.ec-drop-indicator')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())
+    const stored = vi.mocked(saveEntityDraft).mock.calls[0][0].design_json
+    expect(stored.fields).toHaveLength(3)
+    expect(stored.layouts[0].schema_json.form_layout.nodes.map((node: { span: number }) => node.span)).toEqual([24, 24, 24])
+  })
+
+  it('分组和标签页整块拖动，并将已有字段跨分组和标签移动', async () => {
+    const fields: EntityFieldDTO[] = ['name', 'phone', 'email'].map((field, index) => ({
+      id: index + 1, entity_id: 42, field, label: ['姓名', '电话字段', '邮箱字段'][index],
+      type: 'input', status: 1, is_system: false, sort: index + 1,
+      default_source: '', validate_json: { required: index === 0 }, props_json: { placeholder: field },
+    }))
+    const layout: FormLayout = {
+      version: 1, nodes: [
+        { id: 'group_a', type: 'group', title: '基本信息', children: [
+          { id: 'node_name', type: 'field', field: 'name', span: 12 },
+          { id: 'node_phone', type: 'field', field: 'phone', span: 12 },
+        ] },
+        { id: 'group_b', type: 'group', title: '联系方式', children: [
+          { id: 'node_email', type: 'field', field: 'email', span: 24 },
+        ] },
+        { id: 'tabs', type: 'tabs', sections: [
+          { id: 'tab_a', title: '第一页', children: [] },
+          { id: 'tab_b', title: '第二页', children: [] },
+        ] },
+      ],
+    }
+    const initial = { ...draft, design_json: updateCanvasLayout({ ...draft.design_json, fields }, layout) }
+    vi.mocked(fetchAdminEntityDetail).mockResolvedValue(initial.design_json)
+    vi.mocked(openEntityDraft).mockResolvedValue(initial)
+    vi.mocked(fetchRoles).mockResolvedValue({ list: [] })
+    vi.mocked(fetchEntities).mockResolvedValue({ list: [], total: 0 })
+    vi.mocked(saveEntityDraft).mockImplementation(async current => ({ ...current, revision: current.revision + 1 }))
+    const { container } = render(<App><MemoryRouter initialEntries={['/admin/entities/42']}><Routes>
+      <Route path="/admin/entities/:id" element={<EntityCanvas />} />
+    </Routes></MemoryRouter></App>)
+    await screen.findByRole('heading', { name: '基本信息' })
+    const node = (id: string) => container.querySelector<HTMLElement>('[data-layout-node="' + id + '"]')!
+    const head = (id: string) => node(id).querySelector<HTMLElement>(':scope > .ec-container-head')!
+    const root = container.querySelector<HTMLElement>('.ec-paper > .ec-grid')!
+    const rootNodes = () => [...root.querySelectorAll<HTMLElement>(':scope > [data-layout-node]')].map(element => element.dataset.layoutNode)
+    const transfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
+    const drag = (type: string, target: Element, x = 0, y = 0) =>
+      fireEvent(target, Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        dataTransfer: transfer, clientX: x, clientY: y,
+      }))
+
+    drag('dragstart', node('node_name'))
+    drag('dragover', head('group_b'))
+    expect(head('group_b').classList.contains('is-drop-target')).toBe(true)
+    drag('drop', head('group_b'))
+    expect(node('group_b').contains(node('node_name'))).toBe(true)
+    expect(node('node_phone').style.gridColumn).toBe('span 24')
+
+    expect(head('group_b').draggable).toBe(true)
+    drag('dragstart', head('group_b'))
+    const secondTab = screen.getByText('第二页', { selector: '.ec-tab-drop-label' })
+    drag('dragenter', secondTab)
+    expect(secondTab.closest('[role="tab"]')?.getAttribute('aria-selected')).toBe('true')
+    expect(secondTab.classList.contains('is-drop-target')).toBe(true)
+    drag('drop', secondTab)
+    expect(rootNodes()).toEqual(['group_a', 'tabs'])
+    expect(node('tabs').contains(node('group_b'))).toBe(true)
+    expect(node('group_b').contains(node('node_name'))).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /^撤\s*销$/ }))
+    expect(rootNodes()).toEqual(['group_a', 'group_b', 'tabs'])
+    expect(node('group_b').contains(node('node_name'))).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /^重\s*做$/ }))
+    expect(rootNodes()).toEqual(['group_a', 'tabs'])
+    expect(node('tabs').contains(node('group_b'))).toBe(true)
+
+    drag('dragstart', node('node_email'))
+    const firstTab = screen.getByText('第一页', { selector: '.ec-tab-drop-label' })
+    drag('dragenter', firstTab)
+    drag('drop', firstTab)
+    expect(node('node_email').closest('.ec-container')?.getAttribute('data-layout-node')).toBe('tabs')
+
+    const box = (element: HTMLElement, x: number, y: number, width: number, height: number) =>
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(x, y, width, height))
+    const tail = root.querySelector<HTMLElement>(':scope > .ec-drop-tail')!
+    box(root, 0, 0, 600, 550)
+    box(node('group_a'), 0, 0, 600, 180)
+    box(node('tabs'), 0, 192, 600, 300)
+    box(tail, 0, 504, 600, 46)
+    drag('dragstart', head('tabs'))
+    // 内层分组无法接收标签容器，事件交给外层行落点。
+    const groupGrid = node('group_a').querySelector<HTMLElement>('.ec-grid')!
+    drag('dragover', groupGrid, 300, 50)
+    expect(screen.getByText('在上方插入新行')).toBeTruthy()
+    drag('drop', groupGrid, 300, 50)
+    expect(rootNodes()).toEqual(['tabs', 'group_a'])
+
+    fireEvent.click(screen.getByText('第二页', { selector: '.ec-tab-drop-label' }))
+    drag('dragstart', head('group_b'))
+    drag('dragover', tail, 300, 530)
+    drag('drop', tail, 300, 530)
+    expect(rootNodes()).toEqual(['tabs', 'group_a', 'group_b'])
+    expect(node('group_b').contains(node('node_name'))).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())
+    const stored = vi.mocked(saveEntityDraft).mock.calls[0][0].design_json
+    expect(stored.fields).toEqual(fields)
+    expect(stored.layouts[0].schema_json.form_layout.nodes).toEqual([
+      { id: 'tabs', type: 'tabs', sections: [
+        { id: 'tab_a', title: '第一页', children: [{ id: 'node_email', type: 'field', field: 'email', span: 24 }] },
+        { id: 'tab_b', title: '第二页', children: [] },
+      ] },
+      { id: 'group_a', type: 'group', title: '基本信息', children: [{ id: 'node_phone', type: 'field', field: 'phone', span: 24 }] },
+      { id: 'group_b', type: 'group', title: '联系方式', children: [{ id: 'node_name', type: 'field', field: 'name', span: 24 }] },
+    ])
   })
 
 })

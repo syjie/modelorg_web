@@ -103,7 +103,7 @@ export function toMenuCheckTreeData(menus: MenuDTO[], excludeId?: number): MenuC
     .filter((node) => node.id !== excludeId)
     .map((node) => ({
       key: node.id,
-      title: node.title,
+      title: node.target_type === 'button' ? `${node.title}（按钮）` : node.title,
       children: node.children?.length ? toMenuCheckTreeData(node.children, excludeId) : undefined,
     }))
 }

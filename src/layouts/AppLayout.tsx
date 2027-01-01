@@ -5,6 +5,7 @@ import { App, AutoComplete, Dropdown } from 'antd'
 import { fetchMe } from '../api/auth'
 import { fetchUnreadMessageCount } from '../api/support'
 import { fetchMenuTree, type MenuDTO } from '../api/system'
+import { isFlowModule } from '../utils/menu'
 import { useAuthStore } from '../store/auth'
 import Icon, { resolveIconName } from '../components/icons'
 import { MESSAGE_CHANGED_EVENT } from '../utils/messageEvents'
@@ -16,22 +17,10 @@ interface FlatMenu {
   group: string
 }
 
-const WORKBENCH_MENU: MenuDTO = {
-  id: 0,
-  parent_id: 0,
-  title: '工作台',
-  path: '/app',
-  icon: 'home',
-  sort: -1,
-  status: 1,
-  target_type: 'page',
-  target_key: 'workbench',
-  target_id: 0,
-}
-
 function flattenMenus(nodes: MenuDTO[], group = ''): FlatMenu[] {
   const out: FlatMenu[] = []
   for (const node of nodes) {
+    if (isFlowModule(node) && node.path && node.children?.length) out.push({ title: node.title, path: node.path, group })
     if (node.children?.length) {
       const nextGroup = group ? `${group} / ${node.title}` : node.title
       out.push(...flattenMenus(node.children, nextGroup))
@@ -85,6 +74,7 @@ function menuContainsPath(node: MenuDTO, pathname: string): boolean {
 // firstMenuPath 返回菜单子树中第一个可跳转的叶子路径。
 function firstMenuPath(nodes: MenuDTO[]): string {
   for (const node of nodes) {
+    if (isFlowModule(node) && node.path) return node.path
     if (node.children?.length) {
       const childPath = firstMenuPath(node.children)
       if (childPath) {
@@ -96,15 +86,6 @@ function firstMenuPath(nodes: MenuDTO[]): string {
     }
   }
   return ''
-}
-
-// ensureWorkbenchModule 保证工作台始终作为左侧轨道的一级入口存在。
-function ensureWorkbenchModule(nodes: MenuDTO[]): MenuDTO[] {
-  const available = nodes.filter((node) => firstMenuPath([node]) !== '')
-  if (available.some((node) => menuContainsPath(node, '/app'))) {
-    return available
-  }
-  return [WORKBENCH_MENU, ...available]
 }
 
 export default function AppLayout() {
@@ -175,7 +156,7 @@ export default function AppLayout() {
   }, [location.pathname])
 
   const unreadBadge = unreadCount > 99 ? '99+' : unreadCount > 0 ? String(unreadCount) : ''
-  const modules = useMemo(() => ensureWorkbenchModule(menus), [menus])
+  const modules = useMemo(() => menus.filter((node) => node.target_type !== 'entity' && node.target_type !== 'flow' && firstMenuPath([node]) !== ''), [menus])
   const activeModule = useMemo(
     () => modules.find((item) => menuContainsPath(item, location.pathname)) ?? null,
     [modules, location.pathname],
@@ -186,23 +167,16 @@ export default function AppLayout() {
     [activeModule, menuKeyword],
   )
   const showSidebar = hasSubMenu || menuFailed
-  const railSettingTarget =
-    user?.is_super === true && user.must_change_password !== true ? '/admin' : '/app/settings'
-  const railSettingLabel = railSettingTarget === '/admin' ? '管理端' : '个人设置'
+  const showManagement = user?.is_super === true && user.must_change_password !== true
+  const showMessages = modules.some((node) => menuContainsPath(node, '/app/messages'))
+  const flatMenus = useMemo(() => flattenMenus(modules), [modules])
 
-  const flatMenus = useMemo(() => {
-    const merged = new Map<string, FlatMenu>()
-    const quick: FlatMenu[] = [
-      { title: '工作台', path: '/app', group: '' },
-      { title: '个人设置', path: '/app/settings', group: '' },
-    ]
-    for (const item of [...quick, ...flattenMenus(menus)]) {
-      if (!merged.has(item.path)) {
-        merged.set(item.path, item)
-      }
+  useEffect(() => {
+    if (!menuLoading && !menuFailed && user && !user.must_change_password && location.pathname === '/app' && !activeModule) {
+      const target = firstMenuPath(modules)
+      if (target) navigate(target, { replace: true })
     }
-    return Array.from(merged.values())
-  }, [menus])
+  }, [activeModule, location.pathname, menuFailed, menuLoading, modules, navigate, user])
 
   const searchOptions = useMemo(() => {
     const kw = searchText.trim().toLowerCase()
@@ -216,7 +190,7 @@ export default function AppLayout() {
   }, [flatMenus, searchText])
 
   const selectModule = (item: MenuDTO) => {
-    const targetPath = item.children?.length ? firstMenuPath(item.children) : item.path
+    const targetPath = isFlowModule(item) ? item.path : item.children?.length ? firstMenuPath(item.children) : item.path
     if (!targetPath) {
       return
     }
@@ -309,7 +283,7 @@ export default function AppLayout() {
               allowClear
             />
           </div>
-          <button
+          {showMessages && <button
             type="button"
             className={`tb-ico${unreadBadge ? ' tb-badge' : ''}`}
             title="消息"
@@ -317,7 +291,7 @@ export default function AppLayout() {
           >
             <Icon name="notifications" size={16} />
             {unreadBadge && <i>{unreadBadge}</i>}
-          </button>
+          </button>}
           <Dropdown
             menu={{
               items: [
@@ -369,18 +343,12 @@ export default function AppLayout() {
               </button>
             )
           })}
-          <button
-            type="button"
-            className={`rail-item rail-setting${isActivePath(location.pathname, railSettingTarget) ? ' is-active' : ''}`}
-            title={railSettingLabel}
-            aria-label={railSettingLabel}
-            onClick={() => navigate(railSettingTarget)}
-          >
-            <span className="rail-ico">
-              <Icon name="settings" size={17} />
-            </span>
-            <span className="rail-label">设置</span>
-          </button>
+          {showManagement && (
+            <button type="button" className="rail-item rail-setting" title="管理端" aria-label="管理端" onClick={() => navigate('/admin')}>
+              <span className="rail-ico"><Icon name="settings" size={17} /></span>
+              <span className="rail-label">管理端</span>
+            </button>
+          )}
         </nav>
         {showSidebar && (
           <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`} aria-label="子模块导航">
@@ -427,7 +395,9 @@ export default function AppLayout() {
           </aside>
         )}
         <main className="content">
-          <Outlet />
+          {location.pathname === '/app' && !activeModule && !menuFailed && !user?.must_change_password
+            ? <div className="sb-empty">{menuLoading || modules.length > 0 ? '菜单加载中…' : '暂无可用模块'}</div>
+            : <Outlet />}
         </main>
       </div>
     </div>

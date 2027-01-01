@@ -32,11 +32,11 @@ function DesignDestination() {
   return <div>{pathname}{search}</div>
 }
 
-function renderPage() {
+function renderPage(initialEntry = '/admin/entities/import') {
   return render(
     <ConfigProvider locale={zhCN}>
       <AntdApp>
-        <MemoryRouter initialEntries={['/admin/entities/import']}>
+        <MemoryRouter initialEntries={[initialEntry]}>
           <Routes>
             <Route path="/admin/entities/import" element={<DefinitionImport />} />
             <Route path="/admin/entities/:id" element={<DesignDestination />} />
@@ -196,6 +196,19 @@ describe('从表格新建实体', () => {
 
     expect(await screen.findByText('文件大小不能超过 5MB')).toBeTruthy()
     expect(screen.queryByText('large.xlsx')).toBeNull()
+  })
+
+  it('从目录进入导入时保留模块和目录归属', async () => {
+    const { container } = renderPage('/admin/entities/import?module_id=21&directory_id=22')
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['definition'], '客户实体.xlsx')
+    fireEvent.change(input, { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    const importButton = await screen.findByRole('button', { name: /开始导入/ })
+    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(importButton)
+    await waitFor(() => expect(importEntityDefinition).toHaveBeenCalledWith(file, expect.any(Object), 21, 22))
+    expect(await screen.findByText('/admin/entities/9?tab=fields&module_id=21&directory_id=22')).toBeTruthy()
   })
 
   it('展示关系匹配结果，并允许修正有问题的行后导入', async () => {

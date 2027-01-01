@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Alert, App, Button, Input, Select, Table, Tag, Tooltip, Upload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 
@@ -97,6 +97,11 @@ function applyFieldEdit(
 // DefinitionImport 从表格新建实体的两步导入页：上传文件并预览后原子创建实体与字段。
 export default function DefinitionImport() {
   const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const moduleId = Number(params.get('module_id')) || undefined
+  const directoryId = moduleId ? Number(params.get('directory_id')) || undefined : undefined
+  const groupQuery = moduleId ? `module_id=${moduleId}${directoryId ? `&directory_id=${directoryId}` : ''}`
+    : params.get('module_id') === '0' ? 'module_id=0' : ''
   const { message } = App.useApp()
   const [step, setStep] = useState<1 | 2>(1)
   const [file, setFile] = useState<File | null>(null)
@@ -152,9 +157,10 @@ export default function DefinitionImport() {
     setImporting(true)
     setError('')
     try {
-      const result = await importEntityDefinition(file, preview)
+      const result = directoryId ? await importEntityDefinition(file, preview, moduleId, directoryId)
+        : moduleId ? await importEntityDefinition(file, preview, moduleId) : await importEntityDefinition(file, preview)
       message.success(`已创建实体“${result.entity_name}”，共 ${result.field_count} 个字段`)
-      navigate(`/admin/entities/${result.entity_id}?tab=fields`, { replace: true })
+      navigate(`/admin/entities/${result.entity_id}?tab=fields${groupQuery ? `&${groupQuery}` : ''}`, { replace: true })
     } catch (err) {
       setError(errorMessage(err, '导入实体失败'))
     } finally {
@@ -448,7 +454,7 @@ export default function DefinitionImport() {
           >
             {primaryText}
           </Button>
-          <Button disabled={importing} onClick={() => navigate('/admin/entities')}>
+          <Button disabled={importing} onClick={() => navigate('/admin/entities' + (groupQuery ? `?${groupQuery}` : ''))}>
             取消
           </Button>
         </div>

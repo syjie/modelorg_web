@@ -826,6 +826,37 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     })
   })
 
+  it('详情页按标签页布局展示主从明细，不在首个标签页外重复渲染', async () => {
+    vi.mocked(fetchEntityDetail).mockImplementation(async (entityId) =>
+      entityId === 2 ? childEntityDetail() : masterEntityDetail(),
+    )
+    const tabLayout: EntityLayoutDTO = {
+      ...NEW_LAYOUT,
+      layout_type: 'detail',
+      schema_json: {
+        fields: [{ field: 'name', visible: true, width: 'full' }, { field: 'items', visible: true, width: 'full' }],
+        form_layout: { version: 1, nodes: [{ id: 'tabs', type: 'tabs', span: 24, sections: [
+          { id: 'basic', title: '项目基础信息', children: [{ id: 'name', type: 'field', field: 'name', span: 24 }] },
+          { id: 'children', title: '子项目列表', children: [{ id: 'items', type: 'field', field: 'items', span: 24 }] },
+        ] }] },
+      },
+    }
+    vi.mocked(fetchEntityLayout).mockImplementation((_entityId, layoutType) =>
+      Promise.resolve(layoutType === 'list' ? LIST_LAYOUT : tabLayout),
+    )
+    vi.mocked(fetchRecordDetails).mockResolvedValue({ details: [makeMasterList()] })
+    renderPage()
+    fireEvent.click(await screen.findByText('测试记录'))
+    expect(await screen.findByRole('tab', { name: '项目基础信息' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '进入子表' })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: '子项目列表' }))
+    const panel = await screen.findByRole('tabpanel', { name: '子项目列表' })
+    expect(await within(panel).findByDisplayValue('原明细')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: '进入子表' })).toHaveLength(1)
+    expect(within(panel).getByRole('button', { name: '进入子表' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存明细' })).toBeTruthy()
+  })
+
   it('主记录 409 后刷新版本并保留本地明细输入，可再次保存', async () => {
     vi.mocked(fetchEntityDetail).mockImplementation(async (entityId) =>
       entityId === 2 ? childEntityDetail() : masterEntityDetail(),

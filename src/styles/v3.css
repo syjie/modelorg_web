@@ -922,6 +922,10 @@ body {
 }
 
 /* ---------- 实体管理（对象列表） ---------- */
+.entity-module-tree .ant-tree-node-content-wrapper {
+  min-width: 0;
+}
+
 .entity-manage {
   min-width: 0;
   display: flex;

@@ -64,7 +64,7 @@ import { isComputedField, isInlineEditableField } from '../fields/types'
 import { useLookupOptions, type LookupOptionsHandle } from '../fields/useLookupOptions'
 import Icon from '../icons'
 import FormLayoutRenderer, { type FormLayoutRendererHandle } from '../forms/FormLayoutRenderer'
-import { parseFormLayout } from '../../utils/process/formLayout'
+import { collectLayoutFields, parseFormLayout } from '../../utils/process/formLayout'
 import { useRuntimeRules } from '../../hooks/useRuntimeRules'
 import { useAuthStore } from '../../store/auth'
 import { saveBlob } from '../../utils/download'
@@ -1867,6 +1867,50 @@ function RecordDetailDrawer({
     (relation) => relation.id === subtableRelationID,
   )
 
+  const renderRelatedDetail = (field: EntityFieldDTO) => {
+    const relation = masterDetailRelationOf(field, detail.relations)
+    if (!relation) return null
+    const list = masterDetails.details.find(
+      (item) => item.relation_id === relation.id,
+    )
+    return (
+      <section key={relation.id} className="record-related-list">
+        <div className="record-related-head">
+          <strong>{field.label}</strong>
+          <Button
+            size="small"
+            disabled={!list || Boolean(changes[relation.id])}
+            onClick={() => setSubtableRelationID(relation.id)}
+          >
+            进入子表
+          </Button>
+        </div>
+        <MasterDetailEditor
+          relationId={relation.id}
+          targetEntityId={relation.target_entity_id}
+          targetEntityName={relation.relation_name || field.label}
+          subtable={relation.subtable_json}
+          list={list}
+          mode={detail.record_permissions?.can_edit === false ? 'readonly' : 'edit'}
+          conflict={conflict}
+          resetVersion={resetVersion}
+          onAdoptServerVersion={adoptServerVersion}
+          onChange={(change) => setChanges((current) => {
+            const next = { ...current }
+            if (change) next[relation.id] = change
+            else delete next[relation.id]
+            return next
+          })}
+          onRefresh={() => {
+            void masterDetails.reload()
+          }}
+        />
+      </section>
+    )
+  }
+  const placedDetailFields = new Set(collectLayoutFields(detailTree))
+  const unplacedMasterDetails = masterDetailEntries.filter(({ field }) => !placedDetailFields.has(field.field))
+
   return (
     <Drawer
       title={row ? `记录详情：${String(row.title || `#${row.id}`)}` : '记录详情'}
@@ -1899,6 +1943,8 @@ function RecordDetailDrawer({
               <LookupReferenceDisplay title={title} value={referenceValue(row, reference)} />}
             renderField={code => {
               if (code === 'title') return <div><Typography.Text type="secondary">标题</Typography.Text><div>{String(row.title || '')}</div></div>
+              const related = masterDetailEntries.find(item => item.field.field === code)
+              if (related) return renderRelatedDetail(related.field)
               const entry = entries.find(item => item.field.field === code)
               if (!entry) return null
               const field = entry.field
@@ -1943,57 +1989,19 @@ function RecordDetailDrawer({
               </Descriptions>
             </section>
           ))}
-          {masterDetailEntries.length > 0 && (
+          {masterDetailEntries.length > 0 && masterDetails.error && (
+            <div className="v-meta">{masterDetails.error}</div>
+          )}
+          {unplacedMasterDetails.length > 0 && (
             <section className="record-related-lists">
               <div className="record-detail-group-head">
                 <strong>相关明细</strong>
-                <Tag>{masterDetailEntries.length} 个关系</Tag>
+                <Tag>{unplacedMasterDetails.length} 个关系</Tag>
               </div>
-              {masterDetails.error && (
-                <div className="v-meta">{masterDetails.error}</div>
-              )}
-              {masterDetailEntries.map(({ field }) => {
-                const relation = masterDetailRelationOf(field, detail.relations)
-                if (!relation) return null
-                const list = masterDetails.details.find(
-                  (item) => item.relation_id === relation.id,
-                )
-                return (
-                  <section key={relation.id} className="record-related-list">
-                    <div className="record-related-head">
-                      <strong>{field.label}</strong>
-                      <Button
-                        size="small"
-                        disabled={!list || Boolean(changes[relation.id])}
-                        onClick={() => setSubtableRelationID(relation.id)}
-                      >
-                        进入子表
-                      </Button>
-                    </div>
-                    <MasterDetailEditor
-                      relationId={relation.id}
-                      targetEntityId={relation.target_entity_id}
-                      targetEntityName={relation.relation_name || field.label}
-                      subtable={relation.subtable_json}
-                      list={list}
-                      mode={detail.record_permissions?.can_edit === false ? 'readonly' : 'edit'}
-                      conflict={conflict}
-                      resetVersion={resetVersion}
-                      onAdoptServerVersion={adoptServerVersion}
-                      onChange={(change) => setChanges((current) => {
-                        const next = { ...current }
-                        if (change) next[relation.id] = change
-                        else delete next[relation.id]
-                        return next
-                      })}
-                      onRefresh={() => {
-                        void masterDetails.reload()
-                      }}
-                    />
-                  </section>
-                )
-              })}
-              {detail.record_permissions?.can_edit !== false && <div className="record-related-actions">
+              {unplacedMasterDetails.map(({ field }) => renderRelatedDetail(field))}
+            </section>
+          )}
+          {masterDetailEntries.length > 0 && detail.record_permissions?.can_edit !== false && <div className="record-related-actions">
                 <Button
                   type="primary"
                   loading={saving}
@@ -2003,8 +2011,6 @@ function RecordDetailDrawer({
                   保存明细
                 </Button>
               </div>}
-            </section>
-          )}
         </>
       )}
       {row && activeSubtable && activeSubtableRelation && (

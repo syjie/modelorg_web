@@ -98,7 +98,7 @@ export interface UpdateRolePayload {
   status?: SystemStatus
 }
 
-export type MenuTargetType = 'group' | 'page' | 'entity' | 'flow'
+export type MenuTargetType = 'group' | 'page' | 'entity' | 'flow' | 'button'
 
 export interface MenuDTO {
   id: number
@@ -109,6 +109,7 @@ export interface MenuDTO {
   sort: number
   status: SystemStatus
   target_type: MenuTargetType
+  is_entity_group?: boolean
   target_key: string
   target_id: number
   children?: MenuDTO[]
@@ -295,6 +296,11 @@ export function createMenu(data: CreateMenuPayload): Promise<MenuDTO> {
 // updateMenu 更新菜单节点信息（父级不可指向自身或后代）。
 export function updateMenu(id: number, data: UpdateMenuPayload): Promise<MenuDTO> {
   return http.put(`/admin/system/menus/${id}`, data)
+}
+
+/** 按顺序保存完整的同级菜单 ID。 */
+export function reorderMenus(parentId: number, menuIds: number[]): Promise<{ parent_id: number }> {
+  return http.put('/admin/system/menus/sort', { parent_id: parentId, menu_ids: menuIds })
 }
 
 // deleteMenu 删除菜单节点（存在子菜单时后端返回 409 业务错误）。

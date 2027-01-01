@@ -42,10 +42,36 @@ export default function RoleMenuModal({
   }, [open, menus])
 
   const treeData = useMemo(() => toMenuCheckTreeData(menus), [menus])
+  const menuById = useMemo(() => {
+    const byId = new Map<number, MenuDTO>()
+    const visit = (nodes: MenuDTO[]) => nodes.forEach(node => {
+      byId.set(node.id, node)
+      visit(node.children || [])
+    })
+    visit(menus)
+    return byId
+  }, [menus])
+  const hasButtons = Array.from(menuById.values()).some(node => node.target_type === 'button')
 
-  const handleCheck = (checked: Key[] | { checked: Key[]; halfChecked: Key[] }) => {
+  const handleCheck = (checked: Key[] | { checked: Key[]; halfChecked: Key[] }, info: { checked: boolean; node: { key: Key } }) => {
     const keys = Array.isArray(checked) ? checked : checked.checked
-    setCheckedKeys(keys.map((key) => Number(key)).filter((value) => Number.isFinite(value)))
+    const selected = new Set(keys.map(Number).filter(Number.isFinite))
+    if (hasButtons) {
+      const node = menuById.get(Number(info.node.key))
+      if (node) {
+        if (info.checked && node.target_type === 'button') {
+          selected.add(node.parent_id)
+        } else if (info.checked) {
+          // 批量选择导航节点时，按钮权限需要单独勾选。
+          for (const id of collectMenuIds(node.children || [])) {
+            if (menuById.get(id)?.target_type !== 'button') selected.add(id)
+          }
+        } else {
+          for (const id of collectMenuIds(node.children || [])) selected.delete(id)
+        }
+      }
+    }
+    setCheckedKeys(Array.from(selected))
   }
 
   const handleSubmit = async () => {
@@ -88,6 +114,7 @@ export default function RoleMenuModal({
         >
           <Tree
             checkable
+            checkStrictly={hasButtons}
             blockNode
             selectable={false}
             treeData={treeData}

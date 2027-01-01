@@ -5,6 +5,7 @@ import ManagementLayout from './layouts/ManagementLayout'
 import RequireAuth from './layouts/RequireAuth'
 import RequireSuper from './layouts/RequireSuper'
 import EntityRecords from './pages/App/EntityRecords'
+import FlowCatalog from './pages/App/FlowCatalog'
 import Dashboard from './pages/Dashboard'
 import DefinitionImport from './pages/Entity/DefinitionImport'
 import EntityDesign from './pages/Entity/Design'
@@ -71,6 +72,7 @@ export default function App() {
           <Route path="/app" element={<AppLayout />}>
             <Route index element={<Dashboard />} />
             <Route path="entities/:id" element={<EntityRecords />} />
+            <Route path="flows" element={<FlowCatalog />} />
             <Route path="flows/:id/start" element={<FlowStart />} />
             <Route path="tasks" element={<TaskWorkbench />} />
             <Route path="instances/:id" element={<InstanceDetail />} />

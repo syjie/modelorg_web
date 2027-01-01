@@ -4,6 +4,7 @@ import type { DesignRule } from '../types/rules'
 
 export interface EntityDTO {
   id: number
+  module_id?: number
   name: string
   api_name: string
   title_field: string
@@ -527,10 +528,27 @@ export function fetchEntityViewRecords(
 }
 
 export interface EntityListItem extends EntityDTO {
+  menu_id?: number
+  directory_id?: number
+  menu_visible?: boolean
   has_unpublished_changes?: boolean
   field_count: number
   creator_name?: string
   updater_name?: string
+}
+
+/** 实体管理树节点的名称及导航归属。 */
+export interface EntityNavigationItem {
+  id: number
+  name: string
+  module_id: number
+  directory_id: number
+  menu_id: number
+}
+
+/** 获取完整实体目录，独立于表格分页及筛选条件。 */
+export function fetchEntityNavigation(): Promise<EntityNavigationItem[]> {
+  return http.get('/admin/entities/navigation')
 }
 
 export interface PageResult<T> {
@@ -539,6 +557,9 @@ export interface PageResult<T> {
 }
 
 export function createEntity(data: {
+  module_id?: number
+  directory_id?: number
+  menu_visible?: boolean
   name: string
   api_name: string
   title_field?: string
@@ -553,12 +574,20 @@ export async function fetchEntities(params: {
   limit?: number
   keyword?: string
   status?: number
+  module_id?: number
+  directory_id?: number
+  entity_id?: number
 }): Promise<PageResult<EntityListItem>> {
   const result = await http.get('/admin/entities', { params }) as PageResult<EntityListItem>
   return {
     total: typeof result?.total === 'number' ? result.total : 0,
     list: Array.isArray(result?.list) ? result.list : [],
   }
+}
+
+/** 更新实体所属模块、目录或菜单显示设置。 */
+export function updateEntityNavigation(id: number, data: { module_id?: number; directory_id?: number; menu_visible?: boolean }): Promise<{ id: number }> {
+  return http.put(`/admin/entities/${id}/navigation`, data)
 }
 
 export function fetchEntityDetail(id: number): Promise<EntityDetailDTO> {
@@ -1077,12 +1106,16 @@ export function previewEntityDefinition(
 export function importEntityDefinition(
   file: File,
   definition?: EntityDefinitionPreview,
+  moduleId?: number,
+  directoryId?: number,
 ): Promise<EntityDefinitionImportResult> {
   const formData = new FormData()
   formData.append('file', file)
   if (definition) {
     formData.append('definition', JSON.stringify(definition))
   }
+  if (moduleId) formData.append('module_id', String(moduleId))
+  if (directoryId) formData.append('directory_id', String(directoryId))
   return http.post('/admin/entities/import', formData)
 }
 

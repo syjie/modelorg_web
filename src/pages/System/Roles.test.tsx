@@ -151,4 +151,18 @@ describe('角色管理 /admin/system/roles', () => {
     await waitFor(() => expect(updateRoleMenus).toHaveBeenCalledWith(5, [2, 4]))
     expect(await screen.findByText('菜单授权已保存')).toBeTruthy()
   })
+
+  it('菜单授权回显时独立勾选按钮权限', async () => {
+    const flow = menus[0].children![0]
+    const button: MenuDTO = { ...flow, id: 8, parent_id: flow.id, title: '发起', target_type: 'button', target_key: 'start', target_id: 0, path: '' }
+    vi.mocked(fetchAdminMenuTree).mockResolvedValue([{ ...menus[0], children: [{ ...flow, children: [button] }, menus[0].children![1]] }, ...menus.slice(1)])
+    renderPage()
+    await screen.findByText('流程管理员')
+    fireEvent.click(screen.getByRole('button', { name: /菜单授权/ }))
+    const buttonNode = (await screen.findByText('发起（按钮）')).closest('.ant-tree-treenode')!
+    expect(buttonNode.querySelector('.ant-tree-checkbox-checked')).toBeNull()
+    fireEvent.click(buttonNode.querySelector('.ant-tree-checkbox')!)
+    fireEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(updateRoleMenus).toHaveBeenCalledWith(5, [2, 8]))
+  })
 })
