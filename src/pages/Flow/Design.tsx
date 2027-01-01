@@ -1293,10 +1293,40 @@ export default function FlowDesign() {
         })
         return
       }
-      setCommitting(true)
-      const result = await publishFlowDefinition(flowId)
-      message.success(`发布成功 v${result.version}`)
-      await loadDetail(false, selectedNodeId, false)
+      const snapshot = JSON.stringify(designSnapshotRef.current)
+      const check = await validateFlowDesign(flowId, buildDesignPayload())
+      if (snapshot !== JSON.stringify(designSnapshotRef.current)) {
+        message.warning('设计已修改，请重新检查')
+        return
+      }
+      modal.confirm({
+        title: '流程发布检查',
+        width: 620,
+        content: <div>
+          <p>{check.valid ? '检查通过。确认后将生成新的线上版本，新发起的申请将使用该版本。' : '检查未通过，请先处理以下问题。'}</p>
+          {check.issues.map((issue, index) => <div key={index}><Tag color={issue.severity === 'error' ? 'red' : 'orange'}>{issue.severity === 'error' ? '错误' : '提示'}</Tag>{issue.message}</div>)}
+        </div>,
+        okText: '确认发布',
+        cancelText: '返回设计',
+        okButtonProps: { disabled: !check.valid },
+        onOk: async () => {
+          if (snapshot !== JSON.stringify(designSnapshotRef.current)) {
+            message.warning('设计已修改，请重新检查')
+            return
+          }
+          setCommitting(true)
+          try {
+            const result = await publishFlowDefinition(flowId)
+            message.success(`发布成功 v${result.version}`)
+            await loadDetail(false, selectedNodeId, false)
+          } catch (error) {
+            message.error(errorMessage(error, '发布流程失败'))
+            throw error
+          } finally {
+            setCommitting(false)
+          }
+        },
+      })
     } catch (error) {
       const nodeIds = extractErrorNodeIds(error)
       if (nodeIds.length > 0) {

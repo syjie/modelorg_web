@@ -49,6 +49,9 @@
   .ec-library,.ec-properties { display: none; }
   .ec-mobile-toggle { display: inline-flex; }
   .ec-paper-scroll { padding: 16px 10px; }
+  .ec-footer { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .ec-footer > span { white-space: nowrap; }
+  .ec-footer > .ant-space { flex-wrap: wrap; }
 }
 .ec-field-control.subtable-control { pointer-events: auto; }
 .ec-subtable-designer { border: 1px solid #dfe5ee; border-radius: 4px; background: white; }

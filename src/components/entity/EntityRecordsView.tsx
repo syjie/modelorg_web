@@ -272,6 +272,7 @@ export default function EntityRecordsView({
   const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [activeViewId, setActiveViewId] = useState(0)
   const [loadError, setLoadError] = useState('')
+  const [accessDenied, setAccessDenied] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -309,6 +310,7 @@ export default function EntityRecordsView({
     setViewCatalog(null)
     setCatalogStatus('loading')
     setLoadError('')
+    setAccessDenied(false)
     setLoading(false)
     setRows([])
     setTotal(0)
@@ -400,6 +402,7 @@ export default function EntityRecordsView({
         setRows(result.list)
         setTotal(result.total)
         setLoadError('')
+        setAccessDenied(false)
       }
     } catch (error) {
       if (sequence === loadSequence.current) {
@@ -407,6 +410,7 @@ export default function EntityRecordsView({
         setRows([])
         setTotal(0)
         setLoadError(text)
+        setAccessDenied(error instanceof ApiError && error.code === 403 || /无权限|无权访问/.test(text))
         message.error(text)
       }
     } finally {
@@ -471,20 +475,18 @@ export default function EntityRecordsView({
     catalogReadyForEntity &&
     Boolean(activeView) &&
     activeView?.field_access[field] === 'edit'
-  const tableEntries = resolveViewTableEntries(enabledFields, listLayout, activeView)
+  const configuredTitle = enabledFields.find((field) => field.field === detail.entity.title_field && field.field !== 'title')
+  const entries = resolveViewTableEntries(enabledFields, listLayout, activeView)
+  const canCreate = detail.record_permissions?.can_create !== false
+  const canEdit = detail.record_permissions?.can_edit !== false
+  const canDelete = detail.record_permissions?.can_delete !== false
+  const tableEntries = activeViewId === 0 && configuredTitle && entries.some((entry) => entry.field.field === configuredTitle.field)
+    ? entries.filter((entry) => !entry.isTitle)
+    : entries
   const columns: ColumnsType<RecordRow> = [
     { title: 'ID', dataIndex: 'id', width: 80, align: 'right' },
     ...tableEntries.map(({ field, width, isTitle, layout }) => ({
-      title: isTitle ? (
-        '标题'
-      ) : (
-        <span>
-          {field.label}
-          <span className="v-meta" style={{ marginLeft: 4 }}>
-            {field.field}
-          </span>
-        </span>
-      ),
+      title: isTitle ? (configuredTitle?.label || '标题') : field.label,
       dataIndex: field.field,
       width: layout?.columnWidth || COLUMN_WIDTH[width],
       fixed: layout?.fixed,
@@ -497,7 +499,7 @@ export default function EntityRecordsView({
             entityId={detail.entity.id}
             field={field}
             record={row}
-            readOnly={!fieldEditable(field.field)}
+            readOnly={!canEdit || !fieldEditable(field.field)}
             options={lookupOptions[field.id]}
             loading={lookupState.loading[field.id]}
             onLookupSearch={(keyword) => {
@@ -522,7 +524,7 @@ export default function EntityRecordsView({
       align: 'right',
       render: (_, row) => (
         <Space size={2}>
-          <Button
+          {canEdit && <Button
             size="small"
             type="link"
             onClick={(event) => {
@@ -531,8 +533,8 @@ export default function EntityRecordsView({
             }}
           >
             编辑
-          </Button>
-          <Popconfirm title="确定删除？" onConfirm={() => void doDelete(row.id)}>
+          </Button>}
+          {canDelete && <Popconfirm title={`确定删除「${String(row.title || `记录 #${row.id}`)}」？`} onConfirm={() => void doDelete(row.id)}>
             <Button
               size="small"
               type="link"
@@ -541,7 +543,7 @@ export default function EntityRecordsView({
             >
               删除
             </Button>
-          </Popconfirm>
+          </Popconfirm>}
         </Space>
       ),
     },
@@ -617,7 +619,7 @@ export default function EntityRecordsView({
         <span className="tb-search-inline">
           <Icon name="search" size={13} />
           <input
-            placeholder="搜索标题关键字"
+            placeholder={configuredTitle ? `搜索${configuredTitle.label}关键字` : "搜索标题关键字"}
             value={keywordInput}
             onChange={(event) => setKeywordInput(event.target.value)}
             onKeyDown={(event) => {
@@ -631,7 +633,7 @@ export default function EntityRecordsView({
         <button type="button" className="icon-btn" title="刷新" onClick={() => void reload()}>
           <Icon name="refresh" size={15} />
         </button>
-        <span className="toolbar-right">
+        {!accessDenied && <span className="toolbar-right">
           <Space size={8}>
             <Button
               size="small"
@@ -641,23 +643,23 @@ export default function EntityRecordsView({
             >
               导出
             </Button>
-            <Button
+            {canCreate && <Button
               size="small"
               icon={<Icon name="upload" size={13} />}
               onClick={() => setImportOpen(true)}
             >
               导入
-            </Button>
-            <Button
+            </Button>}
+            {canCreate && <Button
               type="primary"
               size="small"
               icon={<Icon name="add" size={13} />}
               onClick={() => setDrawerOpen(true)}
             >
               新增记录
-            </Button>
+            </Button>}
           </Space>
-        </span>
+        </span>}
       </div>
       {loadError ? (
         <Alert
@@ -1569,7 +1571,7 @@ function RecordEditDrawer({
         ? 'read'
         : 'hidden'
     : undefined
-  const showTitleInput = titleVisibleInLayout(layout) && titleAccess !== 'hidden'
+  const showTitleInput = (!detail.entity.title_field || detail.entity.title_field === 'title') && titleVisibleInLayout(layout) && titleAccess !== 'hidden'
 
   const tree = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field)]).layout
   const treeRef = useRef<FormLayoutRendererHandle>(null)
@@ -1861,7 +1863,7 @@ function RecordDetailDrawer({
       width={760}
       open={row !== null}
       onClose={onClose}
-      extra={row ? <Button onClick={() => onEdit(row)}>编辑记录</Button> : undefined}
+      extra={row && detail.record_permissions?.can_edit !== false ? <Button onClick={() => onEdit(row)}>编辑记录</Button> : undefined}
       destroyOnHidden
     >
       {row && (
@@ -1964,7 +1966,7 @@ function RecordDetailDrawer({
                       targetEntityName={relation.relation_name || field.label}
                       subtable={relation.subtable_json}
                       list={list}
-                      mode="edit"
+                      mode={detail.record_permissions?.can_edit === false ? 'readonly' : 'edit'}
                       conflict={conflict}
                       resetVersion={resetVersion}
                       onAdoptServerVersion={adoptServerVersion}
@@ -1981,7 +1983,7 @@ function RecordDetailDrawer({
                   </section>
                 )
               })}
-              <div className="record-related-actions">
+              {detail.record_permissions?.can_edit !== false && <div className="record-related-actions">
                 <Button
                   type="primary"
                   loading={saving}
@@ -1990,7 +1992,7 @@ function RecordDetailDrawer({
                 >
                   保存明细
                 </Button>
-              </div>
+              </div>}
             </section>
           )}
         </>
@@ -2167,7 +2169,7 @@ function RecordSubtableDrawer({
           targetEntityName={list.target_entity_name}
           subtable={relation.subtable_json}
           list={list}
-          mode="edit"
+          mode={detail.record_permissions?.can_edit === false ? 'readonly' : 'edit'}
           conflict={conflict}
           resetVersion={resetVersion}
           onAdoptServerVersion={adoptServerVersion}
@@ -2187,14 +2189,14 @@ function RecordSubtableDrawer({
             showSizeChanger={false}
             onChange={changePage}
           />
-          <Button
+          {detail.record_permissions?.can_edit !== false && <Button
             type="primary"
             loading={saving}
             disabled={!change}
             onClick={() => void save()}
           >
             保存当前页明细
-          </Button>
+          </Button>}
         </div>
       )}
     </Drawer>

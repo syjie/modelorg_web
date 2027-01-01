@@ -35,6 +35,7 @@ const NODE_ICON: Record<FlowNodeType, IconName> = {
 
 const LOG_ACTION_TEXT: Record<string, string> = {
   create: '创建',
+  finish: '流程办结',
   submit: '提交',
   approve: '同意',
   reject: '驳回',
@@ -99,7 +100,7 @@ function resolveNodeState(
   ) {
     return 'current'
   }
-  if (nodeTasks.length > 0 && nodeTasks.every((task) => task.status === 2 || task.status === 4)) {
+  if (nodeTasks.some((task) => task.status === 2) && nodeTasks.every((task) => [2, 4, 5].includes(task.status))) {
     return 'done'
   }
   return 'pending'
@@ -125,6 +126,7 @@ export function InstanceProgress({
   ccs,
   executions = [],
   activeNodeKeys = [],
+  logs = [],
 }: {
   instance: FlowInstanceDTO
   nodes: FlowNodeDTO[]
@@ -132,8 +134,13 @@ export function InstanceProgress({
   ccs?: FlowCcDTO[]
   executions?: FlowNodeExecutionDTO[]
   activeNodeKeys?: string[]
+  logs?: FlowLogDTO[]
 }) {
-  const ccList = ccs || []
+  const lastResubmit = Math.max(0, ...logs.filter((log) => log.action === 'resubmit').map((log) => timeValue(log.create_time)))
+  const ccList = (ccs || []).filter((cc) => timeValue(cc.create_time) >= lastResubmit)
+  const currentExecutions = executions.filter((execution) => timeValue(execution.create_time) >= lastResubmit)
+  const taskRound = (task: FlowTaskDTO) => task.round ?? (timeValue(task.create_time) >= lastResubmit ? instance.version : 1)
+
   const sortedNodes = [...nodes].sort((left, right) => left.sort - right.sort)
   if (sortedNodes.length === 0) {
     return <div className="v-meta">暂无流程节点信息</div>
@@ -146,9 +153,9 @@ export function InstanceProgress({
         const state = resolveNodeState(
           node,
           instance,
-          nodeTasks,
+          nodeTasks.filter((task) => taskRound(task) === instance.version),
           ccList,
-          executions,
+          currentExecutions,
           activeNodeKeys,
         )
         const typeMeta = FLOW_NODE_TYPE_META[node.type]
@@ -183,13 +190,16 @@ export function InstanceProgress({
                     : '未配置条件'}
                 </div>
               )}
-              {nodeTasks.map((task) => {
+              {[...nodeTasks].sort((a, b) => taskRound(b) - taskRound(a) || a.id - b.id).map((task, index, ordered) => {
+                const round = taskRound(task)
+                const showRound = instance.version > 1 && (index === 0 || taskRound(ordered[index - 1]) !== round)
                 const taskMeta =
                   node.type === 'handle' && task.status === 2
                     ? { text: '已完成', tagClass: 'v-tag-green' }
                     : FLOW_TASK_STATUS_META[task.status] || FLOW_TASK_STATUS_META[0]
                 return (
                   <div key={task.id} className="flow-task-row">
+                    {showRound && <div className="v-meta">第 {round} 轮{round === instance.version ? '（本轮）' : '（历史）'}</div>}
                     <div className="flow-task-main">
                       <span className="flow-task-assignee">
                         {task.assignee_name || `用户 #${task.assignee_uid}`}
@@ -254,6 +264,20 @@ export function ActivityTimeline({
     }
     return fallback[action] || action
   }
+  const pairedComments = new Map<string, number>()
+  const eventKey = (event: FlowCommentDTO | FlowLogDTO) =>
+    JSON.stringify([event.uid, event.action, event.node_key, event.content, event.create_time])
+  for (const comment of comments) {
+    const key = eventKey(comment)
+    pairedComments.set(key, (pairedComments.get(key) || 0) + 1)
+  }
+  const distinctLogs = logs.filter((log) => {
+    const key = eventKey(log)
+    const count = pairedComments.get(key) || 0
+    if (count === 0) return true
+    pairedComments.set(key, count - 1)
+    return false
+  })
   const items: ActivityItem[] = [
     ...comments.map((comment) => ({
       key: `comment-${comment.id}`,
@@ -267,7 +291,7 @@ export function ActivityTimeline({
       content: comment.content,
       kind: 'comment' as const,
     })),
-    ...logs.map((log) => ({
+    ...distinctLogs.map((log) => ({
       key: `log-${log.id}`,
       time: log.create_time,
       user: log.user_name || `用户 #${log.uid}`,

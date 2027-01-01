@@ -225,6 +225,7 @@ export interface FlowTaskDTO {
   due_time?: string | null
   urged_count: number
   is_current: boolean
+  round?: number
   branch_id?: number
   handle_time?: string | null
   create_time: string

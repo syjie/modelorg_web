@@ -111,6 +111,7 @@ export interface EntityDetailDTO {
   acls: Array<Record<string, any>>
   rules?: DesignRule[]
   enabled_count: number
+  record_permissions?: { can_view: boolean; can_create: boolean; can_edit: boolean; can_delete: boolean }
 }
 
 export interface EntityRolePermission {
@@ -881,6 +882,7 @@ export interface EntityImportResult {
   success: number
   failed: EntityImportFailedRow[]
   record_ids: number[]
+  retry_csv?: string
 }
 
 export interface EntityDefinitionImportResult {

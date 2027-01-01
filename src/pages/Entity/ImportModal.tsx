@@ -36,6 +36,7 @@ export default function EntityImportModal({ entity, onClose, onImported }: Entit
   }
 
   const handleImport = async () => {
+    if (result || importing) return
     if (!file) {
       message.warning('请先选择要导入的 xlsx 或 csv 文件')
       return
@@ -70,7 +71,7 @@ export default function EntityImportModal({ entity, onClose, onImported }: Entit
       okText="开始导入"
       cancelText="关闭"
       confirmLoading={importing}
-      okButtonProps={{ disabled: !file }}
+      okButtonProps={{ disabled: !file || Boolean(result) }}
       onOk={() => void handleImport()}
       onCancel={onClose}
       destroyOnHidden
@@ -91,6 +92,7 @@ export default function EntityImportModal({ entity, onClose, onImported }: Entit
       <div className="entity-import-pick">
         <Upload
           accept=".xlsx,.csv"
+          disabled={importing}
           maxCount={1}
           showUploadList={false}
           beforeUpload={(selected) => {
@@ -107,6 +109,7 @@ export default function EntityImportModal({ entity, onClose, onImported }: Entit
             <Button
               size="small"
               type="link"
+              disabled={importing}
               onClick={() => {
                 setFile(null)
                 setResult(null)
@@ -127,6 +130,14 @@ export default function EntityImportModal({ entity, onClose, onImported }: Entit
             message={`共处理 ${result.total} 行，成功 ${result.success} 行，失败 ${result.failed.length} 行`}
           />
           {result.failed.length > 0 && (
+            <><Button style={{ marginTop: 10 }} size="small" onClick={() => {
+              const escape = (value: string) => '"' + value.replace(/"/g, '""') + '"'
+              const csv = ['行号,失败原因', ...result.failed.map(row => `${row.row},${escape(row.error)}`)].join('\r\n')
+              saveBlob(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }), `${entity.name}-导入失败清单.csv`)
+            }}>下载失败清单</Button>
+            {result.retry_csv && <Button style={{ margin: '10px 0 0 8px' }} size="small" onClick={() =>
+              saveBlob(new Blob(['\uFEFF', result.retry_csv || ''], { type: 'text/csv;charset=utf-8' }), `${entity.name}-仅失败行.csv`)
+            }>下载失败行并修正后重试</Button>}
             <Table
               rowKey={(row) => `${row.row}-${row.error}`}
               size="small"
@@ -134,7 +145,7 @@ export default function EntityImportModal({ entity, onClose, onImported }: Entit
               dataSource={result.failed}
               columns={failedColumns}
               style={{ marginTop: 10 }}
-            />
+            /></>
           )}
         </div>
       )}

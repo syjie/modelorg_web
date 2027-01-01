@@ -24,6 +24,7 @@ import { shiftDecimalText } from '../../utils/decimal'
 import { suggestEntityName } from '../../utils/entityNames'
 import { errorMessage } from '../../utils/error'
 import { DEFAULT_SOURCE_OPTIONS } from '../../utils/fieldConfig'
+import { saveBlob } from '../../utils/download'
 import './entityCanvas.css'
 
 type Device = 'desktop' | 'mobile'
@@ -1170,12 +1171,23 @@ export default function EntityCanvas() {
     <Modal open={!!plan} title={'发布检查 · 修订 ' + plan?.revision} width={740} onCancel={() => setPlan(undefined)} onOk={() => void publish()}
       okText="确认发布" cancelText="返回设计" okButtonProps={{ disabled: !plan?.allowed || !plan.changes.length }} confirmLoading={busy}>
       {plan && <>
-        <Alert type={plan.allowed ? 'success' : 'warning'} message={plan.allowed ? '检查通过' : '发布前需要处理以下问题'} />
+        <Alert showIcon type={plan.allowed ? 'success' : 'warning'} message={plan.allowed ? '检查通过' : '发布暂不可用'}
+          description={!plan.allowed && (plan.ddl?.length > 0 ? '结构迁移待执行，请下载 SQL 交由授权 DBA 执行，完成后重新检查。以下其他校验问题也需处理。' : '请处理以下校验或结构问题后重新检查。')}
+          action={<Button size="small" loading={busy} onClick={() => void save(true)}>重新检查</Button>} />
         {plan.validation.issues.map((issue, index) => <Alert key={index} type={issue.severity === 'error' ? 'error' : 'warning'} message={issue.message}
           action={issue.field && <Button size="small" onClick={() => { setPlan(undefined); setTab('form'); setSelected(findLayoutNodeByField(tree, issue.field || '')?.id) }}>定位</Button>} />)}
-        {plan.changes.map((item, index) => <p key={index}><Tag color={item.blocked ? 'red' : 'blue'}>{item.blocked ? '阻断' : '变更'}</Tag>{item.field} {item.message}</p>)}
-        {plan.owned_subtables?.map(child => <details key={child.entity_id}><summary>专属子表 · {child.name}</summary>{child.plan.changes.map((item, index) => <p key={index}><Tag color={item.blocked ? 'red' : 'blue'}>{item.blocked ? '阻断' : '变更'}</Tag>{item.field} {item.message}</p>)}</details>)}
-        {plan.ddl?.length > 0 && <details><summary>所需结构迁移</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{plan.ddl.join('\n')}</pre></details>}
+        {plan.changes.map((item, index) => <p key={index}><Tag color={item.blocked ? 'red' : 'blue'}>{item.kind === 'structure' ? '结构准备' : item.blocked ? '校验阻断' : '变更'}</Tag>{item.field} {item.message}</p>)}
+        {plan.owned_subtables?.map(child => <details key={child.entity_id}><summary>专属子表 · {child.name}</summary>{child.plan.changes.map((item, index) => <p key={index}><Tag color={item.blocked ? 'red' : 'blue'}>{item.kind === 'structure' ? '结构准备' : item.blocked ? '校验阻断' : '变更'}</Tag>{item.field} {item.message}</p>)}</details>)}
+        {plan.ddl?.length > 0 && <details open><summary>所需结构迁移 SQL</summary>
+          <Space style={{ marginTop: 8 }}>
+            <Button size="small" onClick={async () => {
+              try { await navigator.clipboard.writeText(plan.ddl.map(sql => sql.replace(/;?\s*$/, ';')).join('\n')); message.success('SQL 已复制') }
+              catch (error) { message.error(errorMessage(error, '复制失败，请下载 SQL')) }
+            }}>复制 SQL</Button>
+            <Button size="small" onClick={() => saveBlob(new Blob([plan.ddl.map(sql => sql.replace(/;?\s*$/, ';')).join('\n')], { type: 'text/plain' }), design.entity.api_name + '-migration.sql')}>下载 SQL</Button>
+          </Space>
+          <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{plan.ddl.join('\n')}</pre>
+        </details>}
       </>}
     </Modal>
   </div>

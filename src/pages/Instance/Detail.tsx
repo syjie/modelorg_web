@@ -234,6 +234,7 @@ export default function InstanceDetail() {
               ccs={detail.ccs}
               executions={detail.node_executions}
               activeNodeKeys={detail.active_node_keys}
+              logs={detail.logs}
             />
           </section>
 

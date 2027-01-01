@@ -27,6 +27,9 @@ export interface MessageDTO {
   content: string
   type: MessageType
   sender_uid: number
+  sender_name?: string
+  instance_title?: string
+  instance_accessible?: boolean
   receiver_uid: number
   biz_type: string
   biz_id: number

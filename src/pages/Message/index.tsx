@@ -11,6 +11,7 @@ import {
   Tag,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { Link } from 'react-router-dom'
 
 import type { UserOption } from '../../api/system'
 import { fetchUsers } from '../../api/system'
@@ -158,7 +159,8 @@ export default function MessageCenter() {
       render: (value: string, row) => (
         <span className={`msg-title${row.is_read ? '' : ' is-unread'}`}>
           {!row.is_read && <i className="msg-unread-dot" />}
-          {value}
+          {value}{row.instance_title ? ` · ${row.instance_title}` : ''}
+          {row.instance_accessible && <div><Link to={`/app/instances/${row.biz_id}`}>查看申请</Link></div>}
         </span>
       ),
     },
@@ -171,8 +173,10 @@ export default function MessageCenter() {
       title: '类型',
       dataIndex: 'type',
       width: 80,
-      render: (value: MessageType) => {
-        const meta = TYPE_META[value] || TYPE_META.system
+      render: (value: MessageType, row) => {
+        const meta = row.biz_type === 'flow_instance' && value !== 'todo'
+          ? { text: '业务通知', tagClass: 'v-tag-blue' }
+          : TYPE_META[value] || TYPE_META.system
         return <Tag className={`v-tag ${meta.tagClass}`}>{meta.text}</Tag>
       },
     },
@@ -191,7 +195,7 @@ export default function MessageCenter() {
       title: '发送人',
       dataIndex: 'sender_uid',
       width: 90,
-      render: (value: number) => `用户 #${value}`,
+      render: (value: number, row) => row.sender_name || (value === 0 ? '系统' : `用户 #${value}`),
     },
     {
       title: '时间',

@@ -29,7 +29,6 @@ import {
   createFlowDefinition,
   fetchFlowDefinitions,
   offlineFlowDefinition,
-  publishFlowDefinition,
 } from '../../api/workflow'
 import Icon from '../../components/icons'
 import { errorMessage } from '../../utils/error'
@@ -75,7 +74,6 @@ export default function FlowList() {
   const [loading, setLoading] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [publishingId, setPublishingId] = useState<number>()
   const [entities, setEntities] = useState<EntityListItem[]>([])
   const [form] = Form.useForm<CreateFlowFormValues>()
   const formMode = Form.useWatch('form_mode', form) as FlowFormMode | undefined
@@ -158,19 +156,6 @@ export default function FlowList() {
     }
   }
 
-  const onPublish = async (row: FlowDefinitionListItem) => {
-    setPublishingId(row.id)
-    try {
-      const result = await publishFlowDefinition(row.id)
-      message.success(`发布成功 v${result.version}`)
-      void load()
-    } catch (error) {
-      message.error(errorMessage(error, '发布流程失败'))
-    } finally {
-      setPublishingId(undefined)
-    }
-  }
-
   const onOffline = async (row: FlowDefinitionListItem) => {
     try {
       await offlineFlowDefinition(row.id)
@@ -232,8 +217,7 @@ export default function FlowList() {
             <Button
               size="small"
               type="link"
-              loading={publishingId === row.id}
-              onClick={() => void onPublish(row)}
+              onClick={() => navigate(`/admin/flows/${row.id}`)}
             >
               发布
             </Button>

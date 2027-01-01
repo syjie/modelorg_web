@@ -505,7 +505,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     const headers = screen
       .getAllByRole('columnheader')
       .map((header) => (header.textContent || '').replace(/\s+/g, ''))
-    expect(headers.slice(0, 4)).toEqual(['ID', '金额amount', '标题', '名称name'])
+    expect(headers.slice(0, 4)).toEqual(['ID', '金额', '标题', '名称'])
     expect(headers.join('|')).not.toContain('隐藏字段')
     expect(headers.join('|')).not.toContain('停用字段')
     expect(screen.queryByRole('button', { name: '设计' })).toBeNull()

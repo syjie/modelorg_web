@@ -313,11 +313,11 @@ export default function FlowStart() {
       <section className="v-panel flow-start-card">
         <div className="v-panel-head">申请信息</div>
         <Form form={form} layout="vertical" className="flow-start-form">
-          <div className="form-grid">
+          {(!detail.entity.title_field || detail.entity.title_field === 'title') && <div className="form-grid">
             <Form.Item name="title" label="标题">
               <Input placeholder="留空则由系统根据记录内容生成标题" maxLength={200} />
             </Form.Item>
-          </div>
+          </div>}
           {fields.length > 0 || masterDetailFields.length > 0 ? (
             <FormLayoutRenderer
               ref={formLayoutRef}
