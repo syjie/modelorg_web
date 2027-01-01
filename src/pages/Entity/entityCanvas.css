@@ -6,8 +6,9 @@
 .ec-workspace.expanded { grid-template-columns: minmax(0,1fr); }
 .ec-workspace.expanded .ec-library, .ec-workspace.expanded .ec-properties { display: none; }
 .ec-library,.ec-properties { padding: 16px 12px; background: white; overflow: auto; min-width: 0; border-right: 1px solid #e1e7ef; }
-.ec-properties { border-left: 1px solid #e1e7ef; border-right: 0; }
-.ec-panel-title { font-weight: 600; padding: 4px 0 15px; }
+.ec-properties { border-left: 1px solid #e1e7ef; border-right: 0; padding: 10px 8px; }
+.ec-property-panel { font-size: 12px; line-height: 1.5; }
+.ec-panel-title { font-size: 13px; font-weight: 600; padding: 0 0 8px; }
 .ec-component-group { margin: 0 0 8px; }
 .ec-component-group h3 { margin: 0 0 4px; color: #536176; font-size: 12px; line-height: 16px; font-weight: 600; }
 .ec-components { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px; }
