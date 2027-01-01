@@ -38,17 +38,17 @@ const widthOptions = [
 ]
 const propertyPanelTheme: ThemeConfig = {
   token: {
-    fontSize: 12,
-    controlHeight: 28,
-    controlHeightSM: 21,
+    fontSize: 13,
+    controlHeight: 30,
+    controlHeightSM: 24,
   },
   components: {
-    Form: { labelFontSize: 11, verticalLabelPadding: '0 0 2px', itemMarginBottom: 8 },
-    Input: { inputFontSizeSM: 11, paddingInlineSM: 6 },
-    InputNumber: { inputFontSizeSM: 11, paddingInlineSM: 6 },
-    Button: { contentFontSizeSM: 11, paddingInlineSM: 6 },
-    Collapse: { paddingXS: 4, paddingSM: 6, headerPadding: '4px 6px', contentPadding: '4px 6px', borderlessContentPadding: '4px 6px' },
-    Divider: { marginLG: 8 },
+    Form: { labelFontSize: 12, verticalLabelPadding: '0 0 3px', itemMarginBottom: 10 },
+    Input: { inputFontSizeSM: 12, paddingInlineSM: 7 },
+    InputNumber: { inputFontSizeSM: 12, paddingInlineSM: 7 },
+    Button: { contentFontSizeSM: 12, paddingInlineSM: 7 },
+    Collapse: { paddingXS: 5, paddingSM: 8, headerPadding: '5px 8px', contentPadding: '5px 8px', borderlessContentPadding: '5px 8px' },
+    Divider: { marginLG: 10 },
   },
 }
 const permissionActions = { can_view: '查看', can_create: '新增', can_edit: '编辑', can_delete: '删除' }
@@ -1032,7 +1032,7 @@ export default function EntityCanvas() {
       options={[{ value: 'none', label: '无' }, { value: 'sum', label: '合计' }, { value: 'avg', label: '平均' }, { value: 'max', label: '最大' }, { value: 'min', label: '最小' }, { value: 'count', label: '计数' }]}
       onChange={column_summary => fieldProps({ column_summary })} /></Form.Item>}
     {selectedChild && <Form.Item label="列宽"><InputNumber min={80} max={800} value={Number(selectedField.props_json?.column_width || 148)} onChange={value => fieldProps({ column_width: value || 148 })} /></Form.Item>}
-    {!selectedChild && selectedNode?.type === 'field' && <Form.Item label="宽度" style={{ marginTop: 6 }}>
+    {!selectedChild && selectedNode?.type === 'field' && <Form.Item label="宽度" style={{ marginTop: 8 }}>
       <Select value={selectedNode.span || 24} options={widthOptions}
         onChange={span => changeTree(updateLayoutNode(tree, selectedNode.id, node => ({ ...node, span })))} />
       <Button size="small" onClick={() => changeTree(equalizeCanvasRow(tree, selectedNode.id))}>等分本行</Button>
@@ -1112,7 +1112,7 @@ export default function EntityCanvas() {
     }}>{selectedNode.type === 'group' && selectedNode.reference ? '移除实时引用' : '移除布局容器'}</Button>
   </Form>
 
-  const propertyPanel = <ConfigProvider componentSize="small" theme={propertyPanelTheme} space={{ size: 4 }}>
+  const propertyPanel = <ConfigProvider componentSize="small" theme={propertyPanelTheme} space={{ size: 6 }}>
     <div className="ec-property-panel">
       <div className="ec-panel-title">{selectedChild ? parentSelectedField?.label + " / " + selectedField?.label : selectedField ? "字段属性" : "布局属性"}</div>
       {selectedChild && <Button type="link" onClick={() => setSelectedChild(undefined)}>返回子表配置</Button>}
@@ -1257,7 +1257,7 @@ export default function EntityCanvas() {
       </Space>
     </footer>
     <Drawer className="ec-mobile-panel" open={mobilePanel === 'library'} width={260} placement="left" title="组件与字段" onClose={() => setMobilePanel(undefined)}>{libraryPanel}</Drawer>
-    <Drawer className="ec-mobile-panel" open={mobilePanel === 'properties'} width={300} title="属性" styles={{ body: { padding: '10px 8px' } }} onClose={() => setMobilePanel(undefined)}>{propertyPanel}</Drawer>
+    <Drawer className="ec-mobile-panel" open={mobilePanel === 'properties'} width={300} title="属性" styles={{ body: { padding: '12px 10px' } }} onClose={() => setMobilePanel(undefined)}>{propertyPanel}</Drawer>
     <Modal open={optionPaste} title="批量添加选项" okText="添加" onCancel={() => setOptionPaste(false)} onOk={pasteOptions}>
       <Input.TextArea rows={7} placeholder="一行一个选项" value={optionText} onChange={event => setOptionText(event.target.value)} />
     </Modal>
