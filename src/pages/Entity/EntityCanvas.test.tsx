@@ -57,24 +57,25 @@ describe('三栏实体设计器', () => {
     vi.mocked(fetchRoles).mockResolvedValue({ list: [] })
     vi.mocked(fetchEntities).mockResolvedValue({ list: [], total: 0 })
     vi.mocked(saveEntityDraft).mockImplementation(async current => ({ ...current, revision: current.revision + 1 }))
-    vi.spyOn(designTranslation, 'translateDesignText').mockResolvedValue({ text: 'Inspection location', code: 'inspection_location' })
+    vi.spyOn(designTranslation, 'translateDesignText').mockResolvedValue({ code: 'tooling_return_location' })
     render(<App><MemoryRouter initialEntries={['/admin/entities/42']}><Routes>
       <Route path="/admin/entities/:id" element={<EntityCanvas />} />
     </Routes></MemoryRouter></App>)
     fireEvent.click(await screen.findByRole('button', { name: '单行文本' }))
     const source = screen.getByDisplayValue('单行文本')
-    fireEvent.change(source, { target: { value: '巡检位置' } })
+    fireEvent.change(source, { target: { value: '工装归还地点' } })
     fireEvent.blur(source)
-    await screen.findByDisplayValue('Inspection location')
+    await screen.findByDisplayValue('tooling_return_location')
     fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
     await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())
     const stored = vi.mocked(saveEntityDraft).mock.calls[0][0].design_json
-    expect(stored.fields[0]).toMatchObject({ field: 'inspection_location', labels_json: { en: 'Inspection location' } })
-    expect(stored.entity.title_field).toBe('inspection_location')
-    expect(stored.layouts[0].schema_json.form_layout.nodes[0].field).toBe('inspection_location')
+    expect(stored.fields[0]).toMatchObject({ field: 'tooling_return_location', label: '工装归还地点' })
+    expect(stored.fields[0]).not.toHaveProperty('labels_json')
+    expect(stored.entity.title_field).toBe('tooling_return_location')
+    expect(stored.layouts[0].schema_json.form_layout.nodes[0].field).toBe('tooling_return_location')
   })
 
-  it('新增选项失焦后保存英文显示名与英文存储值', async () => {
+  it('新增选项失焦后保存中文展示名与英文存储值', async () => {
     vi.mocked(fetchAdminEntityDetail).mockResolvedValue(draft.design_json)
     vi.mocked(openEntityDraft).mockResolvedValue(draft)
     vi.mocked(fetchRoles).mockResolvedValue({ list: [] })
@@ -87,11 +88,11 @@ describe('三栏实体设计器', () => {
     const source = screen.getByDisplayValue('选项 1')
     fireEvent.change(source, { target: { value: '待审批' } })
     fireEvent.blur(source)
-    await screen.findByDisplayValue('Pending approval')
+    await screen.findByText('pending_approval')
     fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
     await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())
     const stored = vi.mocked(saveEntityDraft).mock.calls[0][0].design_json
-    expect(stored.fields[0].options_json?.[0]).toMatchObject({ label: '待审批', label_en: 'Pending approval', value: 'pending_approval' })
+    expect(stored.fields[0].options_json?.[0]).toEqual({ label: '待审批', value: 'pending_approval' })
   })
 
 })

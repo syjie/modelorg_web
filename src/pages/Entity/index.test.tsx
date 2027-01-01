@@ -72,19 +72,19 @@ describe('实体管理所见即所得入口', () => {
     await waitFor(() => expect(createEntity).toHaveBeenCalledWith({ name: '采购订单', api_name: 'my_contract' }))
     expect(await screen.findByText('实体设计页')).toBeTruthy()
   })
-  it('未知中文失焦后自动填充英文名称及编码，保存译文', async () => {
-    vi.spyOn(designTranslation, 'translateDesignText').mockResolvedValue({ text: 'Inspection record', code: 'inspection_record' })
+  it('未知中文失焦后自动填充英文 API Name，仅保存实体名称和编码', async () => {
+    vi.spyOn(designTranslation, 'translateDesignText').mockResolvedValue({ code: 'tooling_handover_record' })
     renderPage()
     await screen.findByText('客户')
     fireEvent.click(screen.getByRole('button', { name: '新建实体' }))
     const name = await screen.findByLabelText('实体名称')
-    fireEvent.change(name, { target: { value: '巡检记录' } })
+    fireEvent.change(name, { target: { value: '工装交接凭证' } })
     fireEvent.blur(name)
-    await waitFor(() => expect((screen.getByLabelText('API Name') as HTMLInputElement).value).toBe('inspection_record'))
-    expect((screen.getByLabelText('英文名称') as HTMLInputElement).value).toBe('Inspection record')
+    await waitFor(() => expect((screen.getByLabelText('API Name') as HTMLInputElement).value).toBe('tooling_handover_record'))
+    expect(screen.queryByLabelText('英文名称')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '创建并设计' }))
     await waitFor(() => expect(createEntity).toHaveBeenCalledWith({
-      name: '巡检记录', api_name: 'inspection_record', labels_json: { en: 'Inspection record' },
+      name: '工装交接凭证', api_name: 'tooling_handover_record',
     }))
   })
 

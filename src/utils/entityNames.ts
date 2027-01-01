@@ -24,12 +24,36 @@ const names: Record<string, string> = {
   未付款: 'unpaid', 已付款: 'paid', 现金: 'cash', 转账: 'bank_transfer',
   单行文本: 'text', 多行文本: 'textarea', 单选: 'radio', 多选: 'checkbox', 下拉选择: 'select',
   选项: 'option', 新选项: 'new_option', '选项 1': 'option_1', '选项 2': 'option_2',
+  信息: 'information', 管理: 'management', 档案: 'profile', 记录: 'record', 明细: 'details',
+  申请: 'application', 申请单: 'request', 报销: 'reimbursement', 报销单: 'reimbursement_request',
+  采购: 'purchase', 销售: 'sales', 物料: 'material', 库存: 'inventory', 仓库: 'warehouse',
+  入库: 'stock_in', 出库: 'stock_out', 资产: 'asset', 费用: 'expense', 合同: 'contract',
+  维护: 'maintenance', 维修: 'repair', 巡检: 'inspection', 位置: 'location', 计划: 'plan',
+  审批: 'approval', 审核: 'review', 分类: 'category', 编号: 'no', 成员: 'member',
+  运输: 'transport', 物流: 'logistics', 配送: 'delivery', 车辆: 'vehicle', 司机: 'driver',
+  任务: 'task', 进度: 'progress', 结果: 'result', 质量: 'quality', 检验: 'inspection',
+  表: 'table', 列表: 'list', 管理员: 'administrator', 序号: 'sequence_no',
 }
 
-/** 返回词表命中的英文 API Name，英文输入按命名规则规范化。 */
+const terms = Object.keys(names).filter(term => /^[\p{Script=Han}]+$/u.test(term))
+  .sort((left, right) => right.length - left.length)
+
+/** 返回词表或完整业务词组合的英文 API Name，英文输入按命名规则规范化。 */
 export function suggestEntityName(name: string): string {
   const text = name.trim()
   if (Object.prototype.hasOwnProperty.call(names, text)) return names[text]
-  if (!/^[a-zA-Z][a-zA-Z0-9_ -]*$/.test(text)) return ''
-  return text.toLowerCase().replace(/[ -]+/g, '_').slice(0, 53)
+  if (/^[\p{Script=Han}]+$/u.test(text)) {
+    const words: string[] = []
+    let remaining = text
+    while (remaining) {
+      const term = terms.find(value => remaining.startsWith(value))
+      if (!term) return ''
+      words.push(names[term])
+      remaining = remaining.slice(term.length)
+    }
+    return words.join('_').slice(0, 53).replace(/_+$/, '')
+  }
+  if (!/^[a-zA-Z][a-zA-Z0-9_ .-]*$/.test(text)) return ''
+  return text.replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 53).replace(/_+$/, '')
 }

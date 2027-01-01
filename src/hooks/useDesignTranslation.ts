@@ -24,7 +24,7 @@ export function useDesignTranslation() {
       const result = await translateDesignText(source)
       if (requests.current.get(key) === token) apply(result)
     } catch (error) {
-      if (requests.current.get(key) === token) message.warning(errorMessage(error, '自动翻译失败，请手动填写英文'))
+      if (requests.current.get(key) === token) message.warning(errorMessage(error, '自动生成编码失败，请手动填写'))
     } finally {
       if (requests.current.get(key) === token) {
         requests.current.delete(key)
