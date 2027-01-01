@@ -85,9 +85,6 @@ describe('流程定义列表 /admin/flows', () => {
       expect.objectContaining({ page: 1, limit: 20, status: undefined }),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '发布' }))
-    await waitFor(() => expect(publishFlowDefinition).toHaveBeenCalledWith(1))
-
     fireEvent.click(screen.getByRole('button', { name: '已发布' }))
     await waitFor(() =>
       expect(fetchFlowDefinitions).toHaveBeenCalledWith(
@@ -95,7 +92,8 @@ describe('流程定义列表 /admin/flows', () => {
       ),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '设计' }))
+    fireEvent.click(screen.getByRole('button', { name: '发布' }))
+    expect(publishFlowDefinition).not.toHaveBeenCalled()
     expect(await screen.findByText('流程设计页')).toBeTruthy()
   })
 

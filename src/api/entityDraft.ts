@@ -5,7 +5,15 @@ import type { EntityDetailDTO } from './entity'
 export type DraftDesign = EntityDetailDTO & {
   field_acls: { entity_id: number; role_id: number; field_id: number; access: string }[]
   unique_rules: Record<string, unknown>[]
+  owned_subtables?: OwnedSubtableDraft[]
 }
+export interface OwnedSubtableDraft {
+  field_id: number
+  entity_id: number
+  revision: number
+  design: DraftDesign
+}
+
 export interface EntityDraft {
   entity_id: number
   base_version_id: number
@@ -74,6 +82,7 @@ export const saveEntityDraft = (draft: EntityDraft): Promise<EntityDraft> =>
   })
 
 export interface DesignPlan {
+  owned_subtables?: Array<{ entity_id: number; name: string; plan: DesignPlan }>
   owner_flow_id?: number
   running?: number
   consumers?: Array<{ id: number; name: string; version: number; status: number }> | null
@@ -110,3 +119,37 @@ export const importEntityDraft = (draft: EntityDraft, file: File): Promise<Entit
   body.append('expected_revision', String(draft.revision))
   return http.post('/admin/entities/' + draft.entity_id + '/draft/import', body)
 }
+
+export const getEntityDraft = (id: number): Promise<EntityDraft | null> =>
+  http.get('/admin/entities/' + id + '/draft')
+
+export const deleteInitialEntity = (id: number, revision: number): Promise<{ deleted: boolean }> =>
+  http.delete('/admin/entities/' + id + '/draft', { params: { expected_revision: revision } })
+
+export const fetchDraftCandidates = (draft: EntityDraft, relationId: number, keyword: string, page = 1, ownedChildId?: number, identityUID?: number): Promise<import('./entity').RelationCandidatePageDTO> =>
+  http.get('/admin/entities/' + draft.entity_id + '/draft/relations/' + relationId + '/candidates', {
+    params: { expected_revision: draft.revision, keyword, page, limit: 50, owned_child_id: ownedChildId, identity_uid: identityUID },
+  })
+
+export interface DraftSimulationResult {
+  values: Record<string, unknown>
+  validation: DesignCheckResult
+  fixed_time: string
+  detail_field_access: Record<number, Record<string, 'hidden' | 'read' | 'edit'>>
+  detail_can_create: Record<number, boolean>
+  field_access: Record<string, 'hidden' | 'read' | 'edit'>
+  can_create: boolean
+  identity_uid: number
+}
+
+export const simulateEntityDraft = (
+  draft: EntityDraft, sample: Record<string, unknown>, details: import('./entity').MasterDetailChange[], fixedTime?: string, identityUID?: number, permissionsOnly = false,
+): Promise<DraftSimulationResult> => http.post('/admin/entities/' + draft.entity_id + '/draft/simulate', {
+  expected_revision: draft.revision, sample, details, fixed_time: fixedTime, identity_uid: identityUID, permissions_only: permissionsOnly,
+})
+
+export const discardEntityRevision = (draft: EntityDraft): Promise<EntityDraft> =>
+  http.post('/admin/entities/' + draft.entity_id + '/draft/discard', { expected_revision: draft.revision })
+
+export const copySavedEntityDesign = (id: number, data: { name: string; api_name: string }): Promise<import('./entity').EntityDTO> =>
+  http.post('/admin/entities/' + id + '/draft/copy', data)

@@ -1,3 +1,4 @@
+import LookupLiveReference from '../../components/fields/LookupLiveReference'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Form, Input, Modal, Popconfirm, Select, Space } from 'antd'
 import { useNavigate } from 'react-router-dom'
@@ -106,6 +107,9 @@ export default function InstanceActionPanel({
   const navigate = useNavigate()
   const user = useAuthStore((state) => state.user)
   const { permissions, instance } = detail
+  const [draftSignatureOpen, setDraftSignatureOpen] = useState(false)
+  const [draftSignatureForm] = Form.useForm<Record<string, unknown>>()
+  const draftSignatureFields = detail.fields.filter(field => field.status === 1 && field.type === 'signature' && detail.record?.[field.field] == null)
   const [opinion, setOpinion] = useState('')
   const [acting, setActing] = useState<string | null>(null)
   const [pauseOpen, setPauseOpen] = useState(false)
@@ -384,12 +388,17 @@ export default function InstanceActionPanel({
     })
   }
 
-  const handleSubmitDraft = () => {
+  const submitDraftWithSignatures = (signatures?: Record<string, unknown>) => {
     void run('submit', async () => {
-      const updated = await submitFlowInstance(instance.id)
+      const updated = signatures ? await submitFlowInstance(instance.id, signatures) : await submitFlowInstance(instance.id)
+      setDraftSignatureOpen(false)
       onUpdated(updated)
       message.success('已提交审批')
     })
+  }
+  const handleSubmitDraft = () => {
+    if (draftSignatureFields.length) { draftSignatureForm.resetFields(); setDraftSignatureOpen(true); return }
+    submitDraftWithSignatures()
   }
 
   const handlePause = () => {
@@ -483,6 +492,8 @@ export default function InstanceActionPanel({
             <FormLayoutRenderer
               ref={approvalLayoutRef}
               layout={formLayout}
+              renderReference={(reference, title) => approvalRuntime.states[reference.lookup_field]?.visible !== false &&
+                <LookupLiveReference reference={reference} title={title} form={approvalForm} fields={detail.fields} candidates={lookupOptions.options} record={detail.record} />}
               fields={approvalFields
                 .filter((field) => approvalRuntime.states[field.field]?.visible !== false)
                 .map((field) => field.field)}
@@ -504,6 +515,7 @@ export default function InstanceActionPanel({
                   if (permission === 'H') return null
                   return (
                     <MasterDetailEditor
+                      instanceId={detail.instance.id}
                       key={relation.id}
                       relationId={relation.id}
                       targetEntityId={relation.target_entity_id}
@@ -532,12 +544,15 @@ export default function InstanceActionPanel({
                   const state = approvalRuntime.states[field.field]
                   return (
                     <FieldFormItem
+                      instanceId={detail.instance.id}
                       key={field.id}
                       field={field}
                       allowedOptions={state?.options}
                       options={lookupOptions.options[field.id]}
                       loading={lookupOptions.loading[field.id]}
-                      onLookupSearch={(keyword) => {
+                      onLookupMore={lookupOptions.more ? () => void lookupOptions.more?.(field.id) : undefined}
+                    lookupHasMore={lookupOptions.hasMore?.[field.id]}
+                    onLookupSearch={(keyword) => {
                         void lookupOptions.search(field.id, keyword)
                       }}
                       required={
@@ -659,6 +674,13 @@ export default function InstanceActionPanel({
         </div>
       </section>
 
+      <Modal title="提交前签名确认" open={draftSignatureOpen} confirmLoading={acting === 'submit'}
+        onCancel={() => setDraftSignatureOpen(false)} onOk={() => void draftSignatureForm.validateFields().then(
+          values => submitDraftWithSignatures(Object.fromEntries(Object.entries(values).filter(([, value]) => value != null))), () => undefined)}>
+        <Form form={draftSignatureForm} layout="vertical">
+          {draftSignatureFields.map(field => <FieldFormItem key={field.id} field={field} />)}
+        </Form>
+      </Modal>
       <Modal
         title="暂停流程"
         open={pauseOpen}
@@ -952,6 +974,8 @@ function ResubmitModal({
           <FormLayoutRenderer
             ref={layoutRef}
             layout={formLayout}
+            renderReference={(reference, title) => runtimeRules.states[reference.lookup_field]?.visible !== false &&
+              <LookupLiveReference reference={reference} title={title} form={form} fields={detail.fields} candidates={lookupOptions.options} record={detail.record} />}
             fields={editableFields
               .filter((field) => runtimeRules.states[field.field]?.visible !== false)
               .map((field) => field.field)}
@@ -973,6 +997,7 @@ function ResubmitModal({
                 if (permission === 'H') return null
                 return (
                   <MasterDetailEditor
+                      instanceId={detail.instance.id}
                     key={relation.id}
                     relationId={relation.id}
                     targetEntityId={relation.target_entity_id}
@@ -1001,11 +1026,14 @@ function ResubmitModal({
                 const state = runtimeRules.states[field.field]
                 return (
                   <FieldFormItem
+                      instanceId={detail.instance.id}
                     key={field.id}
                     field={field}
                     allowedOptions={state?.options}
                     options={lookupOptions.options[field.id]}
                     loading={lookupOptions.loading[field.id]}
+                    onLookupMore={lookupOptions.more ? () => void lookupOptions.more?.(field.id) : undefined}
+                    lookupHasMore={lookupOptions.hasMore?.[field.id]}
                     onLookupSearch={(keyword) => {
                       void lookupOptions.search(field.id, keyword)
                     }}

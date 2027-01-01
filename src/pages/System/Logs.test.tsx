@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App as AntdApp, ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
+import dayjs from 'dayjs'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -112,8 +113,10 @@ describe('审计日志 /system/logs', () => {
 
     const startInput = screen.getByPlaceholderText('开始日期')
     fireEvent.click(startInput)
-    fireEvent.click(await screen.findByTitle('2026-12-01'))
-    fireEvent.click(await screen.findByTitle('2026-12-16'))
+    const start = dayjs().startOf('month').format('YYYY-MM-DD')
+    const end = dayjs().startOf('month').add(15, 'day').format('YYYY-MM-DD')
+    fireEvent.click(await screen.findByTitle(start))
+    fireEvent.click(await screen.findByTitle(end))
 
     fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }))
 
@@ -126,8 +129,8 @@ describe('审计日志 /system/logs', () => {
         uid: 1,
         pk_id: 12,
         keyword: 'name',
-        start: '2026-12-01',
-        end: '2026-12-16',
+        start,
+        end,
       }),
     )
 

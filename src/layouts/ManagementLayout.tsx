@@ -3,6 +3,7 @@ import { App, Dropdown } from 'antd'
 
 import Icon, { type IconName } from '../components/icons'
 import { useAuthStore } from '../store/auth'
+import { APP_BRAND } from '../theme/brand'
 
 interface ManagementLink {
   path: string
@@ -50,7 +51,7 @@ export default function ManagementLayout() {
       {!isEntityDesigner && (
         <header className="topbar management-topbar">
           <div className="topbar-brand">
-            <span className="brand-name">南模生物 · 管理端</span>
+            <span className="brand-name" title={APP_BRAND}>{APP_BRAND} · 管理端</span>
           </div>
           <div className="topbar-right management-topbar-actions">
             <button type="button" className="tb-icon-link" onClick={() => navigate('/app')}>

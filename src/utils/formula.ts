@@ -111,6 +111,9 @@ export const FORMULA_FUNCTIONS: FormulaFunctionDoc[] = [
   { name: 'TRIM', signature: 'TRIM(文本)', description: '去除首尾空白', example: 'TRIM(name)', minArgs: 1, maxArgs: 1 },
   { name: 'TODAY', signature: 'TODAY()', description: '配置时区的今天', example: 'TODAY()', minArgs: 0, maxArgs: 0 },
   { name: 'NOW', signature: 'NOW()', description: '当前时间（服务端同一时间基准）', example: 'NOW()', minArgs: 0, maxArgs: 0 },
+  { name: 'RANGE_START', signature: 'RANGE_START(日期时间范围)', description: '返回范围开始时间', example: 'RANGE_START(period)', minArgs: 1, maxArgs: 1 },
+  { name: 'RANGE_END', signature: 'RANGE_END(日期时间范围)', description: '返回范围结束时间', example: 'RANGE_END(period)', minArgs: 1, maxArgs: 1 },
+  { name: 'RANGE_DURATION', signature: 'RANGE_DURATION(日期时间范围, 单位)', description: 'day 首尾均计，hour/minute 按实际经过时长', example: "RANGE_DURATION(period, 'hour')", minArgs: 2, maxArgs: 2 },
   { name: 'DATEDIFF', signature: 'DATEDIFF(日期1, 日期2[, 单位])', description: '日期差值，单位 day/month/year', example: "DATEDIFF(end_date, start_date, 'day')", minArgs: 2, maxArgs: 3 },
   { name: 'DATEADD', signature: 'DATEADD(日期, 数量[, 单位])', description: '日期加减，单位 day/month/year', example: "DATEADD(start_date, 30, 'day')", minArgs: 2, maxArgs: 3 },
 ]
@@ -627,6 +630,13 @@ function inferExpressionType(
       return 'date'
     case 'NOW':
       return 'string'
+    case 'RANGE_START':
+    case 'RANGE_END':
+    case 'RANGE_DURATION':
+      if (node.args[0] && !['string', 'unknown'].includes(argumentTypes[0])) {
+        issues.push(issueAtNode(node.args[0], 'formula.type_invalid', `${name} 需要日期时间范围字段`))
+      }
+      return name === 'RANGE_DURATION' ? 'number' : 'datetime'
     case 'DATEDIFF':
       validateDateArgument(0)
       validateDateArgument(1)
@@ -1453,6 +1463,26 @@ class Evaluator {
     }
     if (name === 'TODAY') return formatFormulaDate(this.now, this.context.location)
     if (name === 'NOW') return formatFormulaDateTime(this.now, this.context.location)
+    if (name === 'RANGE_START' || name === 'RANGE_END' || name === 'RANGE_DURATION') {
+      if (values[0] == null) return null
+      if (!Array.isArray(values[0]) || values[0].length !== 2) throw new FormulaError('formula.type_invalid', `${name} 需要日期时间范围字段`)
+      if (values[0][0] == null && values[0][1] == null) return null
+      const start = parseDateValue(values[0][0], this.context.location)
+      const end = parseDateValue(values[0][1], this.context.location)
+      if (!start || !end) throw new FormulaError('formula.date_invalid', '日期格式不正确')
+      if (end.getTime() < start.getTime()) throw new FormulaError('formula.argument_invalid', '范围结束早于开始')
+      if (name === 'RANGE_START') return formatFormulaDateTime(start, this.context.location)
+      if (name === 'RANGE_END') return formatFormulaDateTime(end, this.context.location)
+      const unit = fmt(values[1]).toLowerCase()
+      if (unit === 'day') {
+        const first = datePartsInZone(start, this.context.location)
+        const last = datePartsInZone(end, this.context.location)
+        const days = (utcDateFromParts(last.year, last.month, last.day).getTime() - utcDateFromParts(first.year, first.month, first.day).getTime()) / 86400000
+        return rat(BigInt(Math.round(days) + 1), 1n)
+      }
+      if (unit === 'hour' || unit === 'minute') return rat(BigInt(end.getTime() - start.getTime()), unit === 'hour' ? 3600000n : 60000n)
+      throw new FormulaError('formula.argument_invalid', 'RANGE_DURATION 单位只支持 day/hour/minute')
+    }
     if (name === 'DATEDIFF') {
       const leftParts = datePartsOfValue(values[0], this.context.location)
       const rightParts = datePartsOfValue(values[1], this.context.location)

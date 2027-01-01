@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import useLookupProtection from '../../hooks/useLookupProtection'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent, type ClipboardEvent } from 'react'
 import {
   Alert,
+  App,
   Button,
   Descriptions,
   Popconfirm,
+  Pagination,
   Space,
   Table,
   Tag,
@@ -25,6 +28,7 @@ import {
   assignMasterDetailSortOrder,
   buildMasterDetailChange,
   createMasterDetailRequestId,
+  hasDetailValues,
   type MasterDetailLocalRow,
   validateMasterDetailRow,
 } from '../../utils/masterDetail'
@@ -39,10 +43,24 @@ import {
   isFormVisibleField,
   runtimeFieldType,
 } from '../fields/types'
-import { useLookupOptions } from '../fields/useLookupOptions'
+import { useLookupOptions, type LookupOptionsScope } from '../fields/useLookupOptions'
+import { evaluateFormulas } from '../../hooks/useRuntimeRules'
+import { formulaFieldType, evaluateFormula } from '../../utils/formula'
+import { snapshotBusinessClock } from '../../utils/businessClock'
+import { applyLookupWriteback } from '../../utils/rules/evaluate'
+import { entityInitialValues } from '../../utils/entityDefaults'
+import { useAuthStore } from '../../store/auth'
+import { addDecimalText, decimalText, shiftDecimalText, compareDecimalText } from '../../utils/decimal'
 
 export interface MasterDetailEditorProps {
   previewOnly?: boolean
+  instanceId?: number
+  initialPlaceholder?: boolean
+  loadOrganizationOptions?: (field: EntityFieldDTO) => Promise<EntityFieldOption[]>
+  fieldAccessOverride?: Record<string, 'hidden' | 'read' | 'edit'>
+  device?: 'desktop' | 'mobile'
+  designDetail?: EntityDetailDTO
+  lookupScope?: LookupOptionsScope
   relationId: number
   targetEntityId: number
   targetEntityName: string
@@ -93,17 +111,19 @@ function rowsFromList(list?: MasterDetailListDTO | null): MasterDetailLocalRow[]
       original: { ...values },
       values,
       lookupTitles,
+      organizationLabels: row.__organization_labels,
       sortNo,
       originalSortNo: sortNo,
     }
   })
 }
 
-function emptyRow(): MasterDetailLocalRow {
+function emptyRow(placeholder = false): MasterDetailLocalRow {
   const clientRowId = createMasterDetailRequestId()
   return {
     key: `new-${clientRowId}`,
     clientRowId,
+    placeholder,
     original: {},
     values: {},
   }
@@ -112,6 +132,13 @@ function emptyRow(): MasterDetailLocalRow {
 /** 可复用主从明细编辑器，支持新增行、更新行、删除行、列权限与冲突差异展示。 */
 export default function MasterDetailEditor({
   previewOnly = false,
+  instanceId,
+  initialPlaceholder = false,
+  fieldAccessOverride,
+  loadOrganizationOptions,
+  device,
+  designDetail,
+  lookupScope,
   relationId,
   targetEntityId,
   targetEntityName,
@@ -125,12 +152,36 @@ export default function MasterDetailEditor({
   onRefresh,
   onAdoptServerVersion,
 }: MasterDetailEditorProps) {
-  const [targetDetail, setTargetDetail] = useState<EntityDetailDTO | null>(null)
+  const { message } = App.useApp()
+  const user = useAuthStore(state => state.user)
+  const root = useRef<HTMLElement>(null)
+  const dragRow = useRef<string>()
+  const priorCell = useRef<{ row: string; field: string; value: unknown }>()
+  const [page, setPage] = useState(1)
+  const pageSize = 25
+  const [pasteUndo, setPasteUndo] = useState<DraftState>()
+  const [pasteErrors, setPasteErrors] = useState<string[]>([])
+  const [autoMobile, setAutoMobile] = useState(false)
+  const time = useRef(snapshotBusinessClock())
+  const protectLookup = useLookupProtection(String(resetVersion ?? 0) + ":" + relationId)
+  useEffect(() => {
+    if (device || typeof window.matchMedia !== 'function') return
+    const media = window.matchMedia('(max-width: 680px)')
+    const update = () => setAutoMobile(media.matches)
+    update()
+    media.addEventListener?.('change', update)
+    return () => media.removeEventListener?.('change', update)
+  }, [device])
+  const [targetDetail, setTargetDetail] = useState<EntityDetailDTO | null>(designDetail || null)
   const [serverList, setServerList] = useState<MasterDetailListDTO | null>(list || null)
   const [draft, setDraft] = useState<DraftState>(() => ({
-    rows: rowsFromList(list),
+    rows: !list && mode === 'create' && initialPlaceholder ? [emptyRow(true)] : rowsFromList(list),
     removed: [],
   }))
+  const pageCount = Math.max(1, Math.ceil(draft.rows.length / pageSize))
+  const currentPage = Math.min(page, pageCount)
+  const firstRowIndex = (currentPage - 1) * pageSize
+  const visibleRows = draft.rows.slice(firstRowIndex, firstRowIndex + pageSize)
   const initialized = useRef(Boolean(list))
   const lastReset = useRef(resetVersion)
   const pendingReset = useRef(false)
@@ -139,6 +190,7 @@ export default function MasterDetailEditor({
   onChangeRef.current = onChange
 
   useEffect(() => {
+    if (designDetail) { setTargetDetail(designDetail); return }
     let active = true
     fetchEntityDetail(targetEntityId)
       .then((detail) => {
@@ -150,11 +202,12 @@ export default function MasterDetailEditor({
     return () => {
       active = false
     }
-  }, [targetEntityId])
+  }, [targetEntityId, designDetail])
 
   useEffect(() => {
     if (lastReset.current === resetVersion) return
     lastReset.current = resetVersion
+    setPage(1)
     if (list && list !== lastObservedList.current) {
       lastObservedList.current = list
       initialized.current = true
@@ -186,7 +239,7 @@ export default function MasterDetailEditor({
   const fields = useMemo(
     () => {
       const available = (list ? list.fields : targetDetail?.fields)?.filter(
-        (field) => field.status === 1 && runtimeFieldType(field) !== 'masterDetail',
+        (field) => field.status === 1 && runtimeFieldType(field) !== 'masterDetail' && (!fieldAccessOverride || fieldAccessOverride[field.field] !== 'hidden' && !!fieldAccessOverride[field.field]),
       ) || []
       if (config.columns.length === 0) {
         if (config.columns_restricted) return []
@@ -200,30 +253,50 @@ export default function MasterDetailEditor({
         .map((fieldName) => byField.get(fieldName))
         .filter((field): field is EntityFieldDTO => Boolean(field))
     },
-    [config, list, targetDetail?.fields],
+    [config, list, targetDetail?.fields, fieldAccessOverride],
   )
-  const lookup = useLookupOptions(fields, targetDetail?.relations)
+  const lookup = useLookupOptions(fields, targetDetail?.relations, lookupScope)
+  const [organization, setOrganization] = useState<Record<number, EntityFieldOption[]>>({})
+  const organizationLoader = useRef(loadOrganizationOptions)
+  organizationLoader.current = loadOrganizationOptions
+  useEffect(() => {
+    const loader = organizationLoader.current
+    if (!loader) return
+    let active = true
+    for (const field of fields.filter(field => ['member', 'department'].includes(field.type))) void loader(field).then(result => {
+      if (active) setOrganization(current => ({ ...current, [field.id]: result }))
+    }, error => { if (active) message.error(error instanceof Error ? error.message : '组织候选加载失败') })
+    return () => { active = false }
+  }, [fields, lookupScope?.scopeKey, message])
   const baselineTotal = serverList?.total ?? 0
   const draftTotal = (state: DraftState) => Math.max(
     0,
     baselineTotal - state.removed.length +
-      state.rows.filter((row) => !row.id).length,
+      state.rows.filter((row) => !row.id && hasDetailValues(row.values)).length,
   )
   const effectiveTotal = draftTotal(draft)
   const canAddMore = !readonly &&
     config.allow_add &&
-    (config.max_rows === 0 || effectiveTotal < config.max_rows)
+    (config.max_rows === 0 || draft.rows.length + Math.max(0, baselineTotal - (serverList?.rows.length || 0)) < config.max_rows)
   const canCopyMore = canAddMore && config.allow_copy
-  const canSort = !readonly && config.allow_sort && draft.rows.length > 1
+  const canReorder = !readonly && config.allow_sort && (!serverList || serverList.rows.length === serverList.total)
+  const canSort = canReorder && draft.rows.length > 1
   const belowMinimum = effectiveTotal < config.min_rows
   const aboveMaximum = config.max_rows > 0 && effectiveTotal > config.max_rows
+
+  const evaluateRow = (values: Record<string, unknown>) => evaluateFormulas(
+    values, fields.flatMap(field => field.formula_json?.expression && !field.formula_json.redacted
+      ? [{ target: field.field, config: field.formula_json }] : []),
+    Object.fromEntries(fields.map(field => [field.field, formulaFieldType(field.type)])),
+    {}, time.current.now, time.current.location,
+  )
 
   const updateCell = (rowKey: string, field: EntityFieldDTO, value: unknown) => {
     setDraft((current) => ({
       ...current,
       rows: current.rows.map((row) =>
         row.key === rowKey
-          ? { ...row, values: { ...row.values, [field.field]: value } }
+          ? { ...row, values: evaluateRow({ ...(Object.keys(row.values).length === 0 && !row.id && initialPlaceholder ? entityInitialValues(fields, user, time.current.now) : {}), ...row.values, [field.field]: value }) }
           : row,
       ),
     }))
@@ -256,8 +329,9 @@ export default function MasterDetailEditor({
   }
 
   const addRow = () => {
+    setPage(Math.ceil((draft.rows.length + 1) / pageSize))
     setDraft((current) => {
-      if (config.max_rows > 0 && draftTotal(current) >= config.max_rows) {
+      if (config.max_rows > 0 && current.rows.length + Math.max(0, baselineTotal - (serverList?.rows.length || 0)) >= config.max_rows) {
         return current
       }
       return { ...current, rows: [...current.rows, emptyRow()] }
@@ -290,7 +364,7 @@ export default function MasterDetailEditor({
           : undefined,
       }
       const nextRows = [...current.rows]
-      if (config.allow_sort) {
+      if (canReorder) {
         const index = nextRows.findIndex((item) => item.key === row.key)
         nextRows.splice(index + 1, 0, copied)
         return { ...current, rows: assignMasterDetailSortOrder(nextRows) }
@@ -315,6 +389,7 @@ export default function MasterDetailEditor({
   }
 
   const fieldAccess = (field: EntityFieldDTO): 'read' | 'edit' => {
+    if (fieldAccessOverride && fieldAccessOverride[field.field] !== 'edit') return 'read'
     const serverAccess = list?.field_access?.[field.field]
     if (field.is_system || (list && serverAccess !== 'edit')) return 'read'
     if (config.columns.length === 0) return 'edit'
@@ -329,7 +404,7 @@ export default function MasterDetailEditor({
         )
         .map((field) => field.field),
     ),
-    [config.columns, fields, list],
+    [config.columns, fields, list, fieldAccessOverride],
   )
 
   useEffect(() => {
@@ -343,6 +418,104 @@ export default function MasterDetailEditor({
     )
   }, [draft, relationId, writableFields])
 
+  const editableColumns = fields.filter(field => writableFields.has(field.field))
+  const rowErrors = (row: MasterDetailLocalRow) => readonly || row.placeholder && Object.keys(row.values).length === 0
+    ? {} : validateMasterDetailRow(editableColumns, row.values)
+  const offPageError = draft.rows.map((row, index) => ({ row, index, errors: rowErrors(row) }))
+    .find(({ index, errors }) => (index < firstRowIndex || index >= firstRowIndex + pageSize) && Object.keys(errors).length > 0)
+
+  const focusCell = (row: string, code: string) => window.setTimeout(() => {
+    const cell = Array.from(root.current?.querySelectorAll<HTMLElement>('[data-md-row][data-md-field]') || [])
+      .find(element => element.dataset.mdRow === row && element.dataset.mdField === code)
+    cell?.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')?.focus()
+  }, 30)
+  const cellKey = (event: KeyboardEvent<HTMLDivElement>, row: MasterDetailLocalRow, field: EntityFieldDTO) => {
+    if (readonly || event.nativeEvent.isComposing || (event.target as HTMLElement).closest('.ant-select-open, .ant-picker-focused, .ant-cascader')) return
+    if (event.key === 'Escape' && priorCell.current?.row === row.key && priorCell.current.field === field.field) {
+      event.preventDefault(); updateCell(row.key, field, priorCell.current.value); return
+    }
+    if (event.key !== 'Tab' && (event.key !== 'Enter' || (event.target as HTMLElement).tagName === 'TEXTAREA')) return
+    const rowIndex = draft.rows.findIndex(item => item.key === row.key)
+    const columnIndex = editableColumns.findIndex(item => item.field === field.field)
+    if (columnIndex < 0) return
+    let nextRow = rowIndex, nextColumn = columnIndex
+    if (event.key === 'Enter') nextRow++
+    else {
+      nextColumn += event.shiftKey ? -1 : 1
+      if (nextColumn < 0) { nextRow--; nextColumn = editableColumns.length - 1 }
+      if (nextColumn >= editableColumns.length) { nextRow++; nextColumn = 0 }
+    }
+    if (nextRow < 0) return
+    const target = draft.rows[nextRow]
+    if (target) { event.preventDefault(); setPage(Math.floor(nextRow / pageSize) + 1); focusCell(target.key, editableColumns[nextColumn].field); return }
+    if (canAddMore) {
+      event.preventDefault()
+      const next = emptyRow()
+      setPage(Math.ceil((draft.rows.length + 1) / pageSize))
+      setDraft(current => ({ ...current, rows: [...current.rows, next] }))
+      focusCell(next.key, editableColumns[nextColumn].field)
+    }
+  }
+  const pasteCells = (event: ClipboardEvent<HTMLDivElement>, row: MasterDetailLocalRow, field: EntityFieldDTO) => {
+    if (readonly || !writableFields.has(field.field)) return
+    const text = event.clipboardData.getData('text/plain').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    if (!text.includes('\t') && !text.trimEnd().includes('\n')) return
+    event.preventDefault()
+    const lines = text.replace(/\n$/, '').split('\n').map(line => line.split('\t'))
+    const initialRow = draft.rows.findIndex(item => item.key === row.key)
+    const initialColumn = editableColumns.findIndex(item => item.field === field.field)
+    if (initialRow < 0 || initialColumn < 0) return
+    const rows = draft.rows.map(item => ({ ...item, values: { ...item.values } }))
+    const issues: string[] = []
+    for (let index = 0; index < lines.length; index++) {
+      const position = initialRow + index
+      if (position >= rows.length) {
+        if (!config.allow_add || (config.max_rows > 0 && rows.length + Math.max(0, baselineTotal - (serverList?.rows.length || 0)) >= config.max_rows)) {
+          issues.push('第 ' + (position + 1) + ' 行超过明细限制'); break
+        }
+        rows.push(emptyRow())
+      }
+      const current = rows[position]
+      const values = { ...current.values }
+      for (let cell = 0; cell < lines[index].length; cell++) {
+        const column = editableColumns[initialColumn + cell]
+        if (!column) { issues.push('第 ' + (position + 1) + ' 行存在超出可编辑列的内容'); break }
+        const raw = lines[index][cell].trim()
+        const location = '第 ' + (position + 1) + ' 行 · ' + column.label
+        if (['lookup', 'select', 'radio', 'member', 'department'].includes(column.type)) {
+          const choices = column.type === 'lookup' ? lookup.options[column.id] || [] : column.options_json || []
+          const matches = choices.filter(option => !option.disabled && (String(option.value) === raw || option.label === raw))
+          if (!raw) values[column.field] = null
+          else if (matches.length !== 1) { issues.push(location + '：请选择唯一候选'); continue }
+          else values[column.field] = ['lookup', 'member', 'department'].includes(column.type) ? Number(matches[0].value) : matches[0].value
+        } else if (column.type === 'number') {
+          if (raw && decimalText(raw.replace(/%$/, "")) === undefined) { issues.push(location + '：数字格式无效'); continue }
+          values[column.field] = raw ? column.props_json?.numeric_format === 'percent' ? shiftDecimalText(raw.replace(/%$/, ''), -2) : raw : null
+        } else if (column.type === 'switch') {
+          if (!['是', '否', 'true', 'false', '1', '0', ''].includes(raw.toLowerCase())) { issues.push(location + '：开关值无效'); continue }
+          values[column.field] = ['是', 'true', '1'].includes(raw.toLowerCase())
+        } else if (['attachment', 'checkbox', 'datetimerange'].includes(column.type)) {
+          if (raw) issues.push(location + '：请使用对应控件填写')
+        } else values[column.field] = raw
+      }
+      rows[position] = { ...current, values: evaluateRow(values) }
+      for (const [code, error] of Object.entries(validateMasterDetailRow(fields, rows[position].values))) issues.push('第 ' + (position + 1) + ' 行 · ' + (fields.find(item => item.field === code)?.label || code) + '：' + error)
+    }
+    setPasteUndo(draft)
+    setPasteErrors(issues)
+    setDraft(current => ({ ...current, rows }))
+    if (!issues.length) message.success('已粘贴 ' + lines.length + ' 行明细')
+  }
+  const insertRow = (row: MasterDetailLocalRow, after: boolean) => {
+    if (!canAddMore) return
+    setDraft(current => {
+      const rows = [...current.rows]
+      const at = rows.findIndex(item => item.key === row.key)
+      rows.splice(at + (after ? 1 : 0), 0, emptyRow())
+      return { ...current, rows: assignMasterDetailSortOrder(rows) }
+    })
+  }
+
   const hasRowActions = !readonly && (
     config.allow_delete ||
     config.allow_copy ||
@@ -355,7 +528,12 @@ export default function MasterDetailEditor({
       title: 'ID',
       width: 70,
       align: 'right',
-      render: (_, row) => row.id || <Tag color="blue">新</Tag>,
+      render: (_, row, index) => <Space size={4}>
+        {canSort && <span tabIndex={0} aria-label="拖动明细行" draggable style={{ cursor: 'grab' }}
+          onDragStart={event => { dragRow.current = row.key; event.dataTransfer.effectAllowed = 'move' }}
+          onDragEnd={() => { dragRow.current = undefined }}>⠿</span>}
+        {initialPlaceholder ? firstRowIndex + index + 1 : row.id || <Tag color="blue">新</Tag>}
+      </Space>,
     },
     ...fields.map((field) => {
       const access = fieldAccess(field)
@@ -370,22 +548,27 @@ export default function MasterDetailEditor({
             {field.validate_json?.required && <span className="md-required"> *</span>}
           </span>
         ),
-        width: field.type === 'textarea' || field.type === 'richtext' ? 240 : 170,
+        width: Number(field.props_json?.column_width) || (field.type === 'textarea' || field.type === 'richtext' ? 240 : 170),
         render: (_: unknown, row: MasterDetailLocalRow) => {
-          const errors = validateMasterDetailRow(fields, row.values)
-          const error = errors[field.field]
-          if (previewOnly && ['attachment', 'signature', 'electronicSignature'].includes(runtimeFieldType(field))) {
+          const error = rowErrors(row)[field.field]
+          if (previewOnly && ['signature', 'electronicSignature'].includes(runtimeFieldType(field))) {
             return <span>仅试填，不上传文件或签名</span>
           }
           return (
-            <div className="master-detail-cell">
+            <div className="master-detail-cell" data-md-row={row.key} data-md-field={field.field}
+              onFocusCapture={() => { priorCell.current = { row: row.key, field: field.field, value: row.values[field.field] } }}
+              onKeyDown={event => cellKey(event, row, field)} onPaste={event => pasteCells(event, row, field)}>
               {editable ? (
                 <FieldInput
+                  previewOnly={previewOnly}
+                  instanceId={instanceId}
                   field={field}
                   value={row.values[field.field]}
-                  options={optionsForRow(field, row, lookup.options[field.id])}
+                  options={field.type === "lookup" ? optionsForRow(field, row, lookup.options[field.id]) : loadOrganizationOptions && ["member", "department"].includes(field.type) ? organization[field.id] || [] : undefined}
                   loading={lookup.loading[field.id]}
-                  onLookupSearch={(keyword) => {
+                  onLookupMore={lookup.more ? () => void lookup.more?.(field.id) : undefined}
+                    lookupHasMore={lookup.hasMore?.[field.id]}
+                    onLookupSearch={(keyword) => {
                     void lookup.search(field.id, keyword)
                   }}
                   onChange={(value) => {
@@ -394,17 +577,23 @@ export default function MasterDetailEditor({
                       updateLookupTitle(row.key, field.field, '')
                     }
                   }}
+                  onLookupChange={protectLookup(row.key + ':' + field.field, relation?.writeback_json, fields, () => row.values,
+                    patch => setDraft(current => ({ ...current, rows: current.rows.map(item => item.key === row.key
+                      ? { ...item, values: evaluateRow({ ...item.values, ...patch }) } : item) })))}
                   onLookupSelect={(record) => {
-                    updateLookupTitle(
-                      row.key,
-                      field.field,
-                      lookupRecordTitle(record, relation?.title_field, field.field),
-                    )
+                    updateLookupTitle(row.key, field.field, lookupRecordTitle(record, relation?.title_field, field.field))
+                    if (relation?.writeback_json) setDraft(current => ({
+                      ...current, rows: current.rows.map(item => item.key === row.key
+                        ? { ...item, values: evaluateRow(applyLookupWriteback(record, relation.writeback_json, item.values)) }
+                        : item),
+                    }))
                   }}
                 />
               ) : (
                 <FieldValue
+                  instanceId={instanceId}
                   field={field}
+                  organizationLabels={row.organizationLabels}
                   value={displayValue(
                     field,
                     row.values[field.field],
@@ -432,7 +621,7 @@ export default function MasterDetailEditor({
                 type="link"
                 size="small"
                 aria-label="上移"
-                disabled={!canSort || index === 0}
+                disabled={!canSort || firstRowIndex + index === 0}
                 onClick={() => moveRow(row.key, -1)}
               >
                 上移
@@ -441,13 +630,15 @@ export default function MasterDetailEditor({
                 type="link"
                 size="small"
                 aria-label="下移"
-                disabled={!canSort || index === draft.rows.length - 1}
+                disabled={!canSort || firstRowIndex + index === draft.rows.length - 1}
                 onClick={() => moveRow(row.key, 1)}
               >
                 下移
               </Button>
             </>
           )}
+          {canReorder && config.allow_add && <><Button type="link" size="small" disabled={!canAddMore} onClick={() => insertRow(row, false)}>上插</Button>
+            <Button type="link" size="small" disabled={!canAddMore} onClick={() => insertRow(row, true)}>下插</Button></>}
           {!readonly && config.allow_copy && config.allow_add && (
             <Button
               type="link"
@@ -504,6 +695,25 @@ export default function MasterDetailEditor({
     <div className="master-detail-summary" role="status">
       当前共 {effectiveTotal} 行明细
       {config.max_rows > 0 ? `，最多 ${config.max_rows} 行` : ''}
+      {mode === 'create' && <Space wrap>
+        {fields.filter(field => field.type === 'number' && (field.props_json?.column_summary && field.props_json.column_summary !== 'none' ||
+          !field.props_json?.designer_component && !!field.formula_json?.expression)).map(field => {
+          const numbers = draft.rows.filter(row => row.id || hasDetailValues(row.values)).map(row => decimalText(row.values[field.field])).filter((value): value is string => value !== undefined)
+          const total = numbers.reduce((sum, value) => addDecimalText(sum, value) || sum, '0')
+          const functionName = field.props_json?.column_summary || 'sum'
+          const label = ({ sum: '合计', avg: '平均', max: '最大', min: '最小', count: '计数' } as Record<string, string>)[functionName]
+          let value: unknown = functionName === 'sum' ? total : undefined
+          if (functionName === 'count') value = numbers.length
+          if (numbers.length && functionName === 'avg') {
+            try { value = evaluateFormula({ expression: 'total / count', result_type: 'number', scale: field.props_json?.scale ?? 2 }, { values: { total, count: numbers.length } }).value } catch { value = undefined }
+          }
+          if (numbers.length && (functionName === 'max' || functionName === 'min')) value = numbers.reduce((best, number) => {
+            const compared = compareDecimalText(number, best)
+            return compared !== null && (functionName === 'max' ? compared > 0 : compared < 0) ? number : best
+          })
+          return <strong key={field.field}>{field.label}{label}：{functionName === 'count' ? String(value) : <FieldValue field={field} value={value} />}</strong>
+        })}
+      </Space>}
       {!!list?.summaries?.length && (
         <Space wrap>
           <Typography.Text type="secondary">已保存汇总（保存后重算）</Typography.Text>
@@ -516,7 +726,7 @@ export default function MasterDetailEditor({
   )
 
   return (
-    <section className="master-detail-editor">
+    <section className="master-detail-editor" ref={root}>
       <div className="master-detail-head">
         <div>
           <strong>{targetEntityName || '明细'}</strong>
@@ -525,6 +735,7 @@ export default function MasterDetailEditor({
           </Typography.Text>
         </div>
         <Space size={6}>
+          {pasteUndo && !readonly && <Button size="small" onClick={() => { setDraft(pasteUndo); setPasteUndo(undefined); setPasteErrors([]) }}>撤销粘贴</Button>}
           {onRefresh && (
             <Button size="small" onClick={onRefresh}>刷新最新版本</Button>
           )}
@@ -558,6 +769,7 @@ export default function MasterDetailEditor({
           style={{ marginBottom: 10 }}
         />
       )}
+      {!!pasteErrors.length && <Alert type="warning" showIcon message="部分粘贴内容需要检查" description={pasteErrors.slice(0, 20).map((issue, index) => <div key={index}>{issue}</div>)} closable onClose={() => setPasteErrors([])} />}
       {config.summary_position === 'top' && summary}
       {(belowMinimum || aboveMaximum) && (
         <Alert
@@ -571,16 +783,44 @@ export default function MasterDetailEditor({
           style={{ marginBottom: 10 }}
         />
       )}
-      <Table
+      {(device === 'mobile' || !device && autoMobile) ? <div className="master-detail-cards">
+        {visibleRows.map((row, index) => <div key={row.key} style={{ border: '1px solid #e1e7ef', borderRadius: 6, padding: 12, marginBottom: 8 }}>
+          <strong>第 {firstRowIndex + index + 1} 行</strong>
+          {columns.slice(1).map((column, position) => 'render' in column && column.render
+            ? <div key={position} style={{ marginTop: 8 }}><div>{typeof column.title === 'function' ? '' : column.title}</div>{column.render(undefined, row, index) as ReactNode}</div> : null)}
+        </div>)}
+      </div> : <Table
         rowKey="key"
+        onRow={row => ({
+          onDragOver: event => { if (dragRow.current && canSort) event.preventDefault() },
+          onDrop: event => {
+            if (!dragRow.current || !canSort) return
+            event.preventDefault()
+            const source = dragRow.current
+            dragRow.current = undefined
+            setDraft(current => {
+              const rows = current.rows.slice(), from = rows.findIndex(item => item.key === source), to = rows.findIndex(item => item.key === row.key)
+              if (from < 0 || to < 0 || from === to) return current
+              const [moved] = rows.splice(from, 1); rows.splice(to, 0, moved)
+              return { ...current, rows: assignMasterDetailSortOrder(rows) }
+            })
+          },
+        })}
         size="small"
         bordered
         pagination={false}
-        dataSource={draft.rows}
+        dataSource={visibleRows}
         columns={columns}
         scroll={{ x: 'max-content' }}
         locale={{ emptyText: readonly ? '暂无明细' : '点击“添加明细”录入子表数据' }}
-      />
+      />}
+      {offPageError && <div className="master-detail-cell"><Button type="link" danger tabIndex={0} className="master-detail-cell-error"
+        onFocus={() => { setPage(Math.floor(offPageError.index / pageSize) + 1); focusCell(offPageError.row.key, Object.keys(offPageError.errors)[0]) }}
+        onClick={() => { setPage(Math.floor(offPageError.index / pageSize) + 1); focusCell(offPageError.row.key, Object.keys(offPageError.errors)[0]) }}>
+        第 {offPageError.index + 1} 行：{Object.values(offPageError.errors)[0]}
+      </Button></div>}
+      {pageCount > 1 && <Pagination size="small" current={currentPage} total={draft.rows.length} pageSize={pageSize}
+        showSizeChanger={false} onChange={setPage} style={{ marginTop: 12, textAlign: 'right' }} />}
       {config.summary_position === 'bottom' && summary}
       {conflictVisible && serverList && serverList.rows.length > 0 && (
         <div className="master-detail-conflict">
@@ -589,7 +829,7 @@ export default function MasterDetailEditor({
             <Descriptions key={String(row.id)} size="small" column={2} bordered>
               {serverList.fields.map((field) => (
                 <Descriptions.Item key={field.id} label={field.label}>
-                  <FieldValue field={field} value={row[field.field]} />
+                  <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />
                 </Descriptions.Item>
               ))}
             </Descriptions>

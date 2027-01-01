@@ -13,6 +13,8 @@ export interface LookupOptionsHandle {
   loading: Record<number, boolean>
   error: Record<number, string>
   search: (fieldId: number, keyword: string) => Promise<void>
+  more?: (fieldId: number) => Promise<void>
+  hasMore?: Record<number, boolean>
   retry: (fieldId?: number) => void
   reset: () => void
 }
@@ -58,6 +60,8 @@ export function useLookupOptions(
   const [options, setOptions] = useState<Record<number, OptionItem[]>>({})
   const [loading, setLoading] = useState<Record<number, boolean>>({})
   const [error, setError] = useState<Record<number, string>>({})
+  const [hasMore, setHasMore] = useState<Record<number, boolean>>({})
+  const pages = useRef<Record<number, number>>({})
   const [reloadToken, setReloadToken] = useState(0)
   const requestIds = useRef<Record<number, number>>({})
   const keywords = useRef<Record<number, string>>({})
@@ -94,6 +98,7 @@ export function useLookupOptions(
     async (
       pair: { field: EntityFieldDTO; relation: EntityRelationDTO },
       keyword: string,
+      page = 1,
     ) => {
       const fieldId = pair.field.id
       const requestId = (requestIds.current[fieldId] || 0) + 1
@@ -113,7 +118,7 @@ export function useLookupOptions(
           identityUID?: number
           sourceFields?: string[]
         } = {
-          page: 1,
+          page,
           limit: 50,
           keyword: keyword.trim() || undefined,
         }
@@ -130,11 +135,14 @@ export function useLookupOptions(
             })
         if (requestIds.current[fieldId] !== requestId) return
         const nextOptions = toOptions(result, pair.field.field, pair.relation.display_fields_json)
-        setOptions((current) => ({ ...current, [fieldId]: nextOptions }))
+        pages.current[fieldId] = page
+        setHasMore(current => ({ ...current, [fieldId]: page * params.limit < result.records.total }))
+        setOptions(current => ({ ...current, [fieldId]: page === 1 ? nextOptions :
+          Array.from(new Map([...(current[fieldId] || []), ...nextOptions].map(option => [option.value, option])).values()) }))
       } catch (loadError) {
         if (requestIds.current[fieldId] !== requestId) return
         const message = errorMessage(loadError, '关联候选加载失败')
-        setOptions((current) => ({ ...current, [fieldId]: [] }))
+        if (page === 1) setOptions((current) => ({ ...current, [fieldId]: [] }))
         setError((current) => ({ ...current, [fieldId]: message }))
       } finally {
         if (requestIds.current[fieldId] === requestId) {
@@ -151,6 +159,7 @@ export function useLookupOptions(
 
   useEffect(() => {
     setOptions({})
+    setHasMore({}); pages.current = {}
     setLoading({})
     setError({})
     pairs.forEach(pair => {
@@ -185,9 +194,15 @@ export function useLookupOptions(
       keywords.current[field.id] = ''
     })
     setOptions({})
+    setHasMore({}); pages.current = {}
     setLoading({})
     setError({})
   }, [pairs])
 
-  return { options, loading, error, search, retry, reset }
+  const more = useCallback(async (fieldId: number) => {
+    if (!hasMore[fieldId] || loading[fieldId]) return
+    const pair = pairs.find(item => item.field.id === fieldId)
+    if (pair) await loadPair(pair, keywords.current[fieldId] || '', (pages.current[fieldId] || 1) + 1)
+  }, [hasMore, loading, pairs, loadPair])
+  return { options, loading, error, search, more, hasMore, retry, reset }
 }

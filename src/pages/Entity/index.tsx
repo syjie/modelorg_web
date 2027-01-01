@@ -1,584 +1,208 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { App, Button, Form, Input, Modal, Popconfirm, Select, Table, Tooltip } from 'antd'
+import { App, Button, Dropdown, Form, Input, Modal, Select, Space, Table, Tag } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
-
-import type { EntityListItem } from '../../api/entity'
-import {
-  createEntity,
-  downloadImportTemplate,
-  exportEntity,
-  fetchEntities,
-  offlineEntity,
-  publishEntity,
-} from '../../api/entity'
-import Icon from '../../components/icons'
-import EntityTemplateInstantiateModal from '../../components/entity/EntityTemplateInstantiateModal'
-import SaveEntityTemplateModal from '../../components/entity/SaveEntityTemplateModal'
+import { createEntity, enableEntity, fetchEntities, offlineEntity, type EntityListItem } from '../../api/entity'
+import { copySavedEntityDesign, deleteInitialEntity, getEntityDraft } from '../../api/entityDraft'
 import { errorMessage } from '../../utils/error'
-import { saveBlob } from '../../utils/download'
 import { formatDateTime } from '../../utils/format'
-import EntityImportModal from './ImportModal'
+import { suggestEntityName } from '../../utils/entityNames'
 
-const STATUS_META: Record<number, { text: string; className: string }> = {
-  0: { text: '草稿', className: 'is-draft' },
-  1: { text: '启用', className: 'is-enabled' },
-  2: { text: '禁用', className: 'is-disabled' },
-}
-
-const STATUS_FILTERS: Array<{ key: number | 'all'; label: string }> = [
-  { key: 'all', label: '全部' },
-  { key: 0, label: '草稿' },
-  { key: 1, label: '启用' },
-  { key: 2, label: '禁用' },
+const statusOptions = [
+  { value: 'all', label: '全部' }, { value: '0', label: '草稿' },
+  { value: '1', label: '启用' }, { value: '2', label: '禁用' },
 ]
+const returnKey = 'modelorg:entity-list-return'
 
-const ENTITY_LIST_RETURN_KEY = 'modelorg:entity-list-return'
-
-interface EntityListReturnState {
-  query: string
-  scrollTop: number
-}
-
-const positiveInteger = (value: string | null, fallback: number) => {
-  const parsed = Number(value)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
-}
-
-const readEntityListReturnState = (): EntityListReturnState | null => {
-  try {
-    const raw = window.sessionStorage.getItem(ENTITY_LIST_RETURN_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<EntityListReturnState>
-    if (typeof parsed.query !== 'string' || typeof parsed.scrollTop !== 'number') {
-      return null
-    }
-    return { query: parsed.query, scrollTop: parsed.scrollTop }
-  } catch {
-    return null
-  }
-}
+const positive = (value: string | null, fallback: number) =>
+  Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback
 
 export default function EntityList() {
   const navigate = useNavigate()
-  const [searchParams, setSearchParams] = useSearchParams()
-  const { message } = App.useApp()
-  const [list, setList] = useState<EntityListItem[]>([])
+  const [params, setParams] = useSearchParams()
+  const { message, modal } = App.useApp()
+  const [form] = Form.useForm<{ name: string; api_name: string }>()
+  const [entities, setEntities] = useState<EntityListItem[]>([])
   const [total, setTotal] = useState(0)
-  const keyword = searchParams.get('keyword')?.trim() || ''
-  const statusQuery = searchParams.get('status')
-  const statusParam = statusQuery === null || statusQuery === '' ? Number.NaN : Number(statusQuery)
-  const status: number | 'all' =
-    [0, 1, 2].includes(statusParam) ? statusParam : 'all'
-  const page = positiveInteger(searchParams.get('page'), 1)
-  const limit = positiveInteger(searchParams.get('limit'), 20)
-  const [keywordInput, setKeywordInput] = useState(keyword)
-  const [counts, setCounts] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(false)
-  const [modalOpen, setModalOpen] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [statusChangingId, setStatusChangingId] = useState<number>()
-  const [exportingId, setExportingId] = useState<number>()
-  const [templatingId, setTemplatingId] = useState<number>()
-  const [importTarget, setImportTarget] = useState<EntityListItem | null>(null)
-  const [saveTemplateTarget, setSaveTemplateTarget] = useState<EntityListItem | null>(null)
+  const [open, setOpen] = useState(false)
   const [copyTarget, setCopyTarget] = useState<EntityListItem | null>(null)
-  const [form] = Form.useForm()
+  const [copyForm] = Form.useForm<{ name: string; api_name: string }>()
+  const [copying, setCopying] = useState(false)
+  const [busy, setBusy] = useState<number>()
+  const manuallyNamed = useRef(false)
+  const requestSequence = useRef(0)
+  const keyword = params.get('keyword') || ''
+  const [search, setSearch] = useState(keyword)
+  const status = params.get('status') || 'all'
+  const page = positive(params.get('page'), 1)
+  const limit = positive(params.get('limit'), 20)
 
-  useEffect(() => {
-    setKeywordInput(keyword)
-  }, [keyword])
-
-  const updateListQuery = useCallback(
-    (patch: {
-      keyword?: string
-      status?: number | 'all'
-      page?: number
-      limit?: number
-    }) => {
-      const next = new URLSearchParams(searchParams)
-      if (patch.keyword !== undefined) {
-        const value = patch.keyword.trim()
-        if (value) next.set('keyword', value)
-        else next.delete('keyword')
-      }
-      if (patch.status !== undefined) {
-        if (patch.status === 'all') next.delete('status')
-        else next.set('status', String(patch.status))
-      }
-      if (patch.page !== undefined) {
-        if (patch.page <= 1) next.delete('page')
-        else next.set('page', String(patch.page))
-      }
-      if (patch.limit !== undefined) {
-        if (patch.limit === 20) next.delete('limit')
-        else next.set('limit', String(patch.limit))
-      }
-      setSearchParams(next, { replace: true })
-    },
-    [searchParams, setSearchParams],
-  )
+  const patchQuery = (patch: Record<string, string>) => {
+    const next = new URLSearchParams(params)
+    Object.entries(patch).forEach(([key, value]) => {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    })
+    setParams(next, { replace: true })
+  }
 
   const load = useCallback(async () => {
+    const sequence = ++requestSequence.current
     setLoading(true)
     try {
-      const result = await fetchEntities({
-        page,
-        limit,
-        keyword,
-        status: status === 'all' ? undefined : status,
-      })
-      setList(result.list)
+      const result = await fetchEntities({ page, limit, keyword, status: status === 'all' ? undefined : Number(status) })
+      if (requestSequence.current !== sequence) return
+      setEntities(result.list)
       setTotal(result.total)
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '加载失败')
+    } catch (error) {
+      if (requestSequence.current === sequence) message.error(errorMessage(error, '加载失败'))
     } finally {
-      setLoading(false)
+      if (requestSequence.current === sequence) setLoading(false)
     }
-  }, [page, limit, keyword, status, message])
+  }, [keyword, limit, message, page, status])
 
-  const loadCounts = useCallback(async () => {
-    try {
-      const statuses: Array<number | 'all'> = ['all', 0, 1, 2]
-      const results = await Promise.all(
-        statuses.map((s) =>
-          fetchEntities({ page: 1, limit: 1, status: s === 'all' ? undefined : s }),
-        ),
-      )
-      const next: Record<string, number> = {}
-      statuses.forEach((s, index) => {
-        next[String(s)] = results[index].total
-      })
-      setCounts(next)
-    } catch {
-      setCounts({})
-    }
-  }, [])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  useEffect(() => {
-    void loadCounts()
-  }, [loadCounts])
-
+  useEffect(() => { void load() }, [load])
+  useEffect(() => { setSearch(keyword) }, [keyword])
   useEffect(() => {
     if (loading) return
-    const saved = readEntityListReturnState()
-    if (!saved || saved.query !== searchParams.toString()) return
-    const timer = window.setTimeout(() => {
-      const container = document.querySelector<HTMLElement>('.management-content')
-      if (container) {
-        container.scrollTop = saved.scrollTop
-      } else {
-        window.scrollTo(0, saved.scrollTop)
-      }
-      try {
-        window.sessionStorage.removeItem(ENTITY_LIST_RETURN_KEY)
-      } catch {
-        return
-      }
-    }, 0)
-    return () => window.clearTimeout(timer)
-  }, [limit, loading, page, searchParams, status, keyword])
-
-  const openFields = (row: EntityListItem) => {
-    const query = searchParams.toString()
-    const container = document.querySelector<HTMLElement>('.management-content')
-    const scrollTop = container?.scrollTop ?? window.scrollY
     try {
-      window.sessionStorage.setItem(
-        ENTITY_LIST_RETURN_KEY,
-        JSON.stringify({ query, scrollTop } satisfies EntityListReturnState),
-      )
-    } catch {
-      message.warning('浏览器本地存储不可用，返回后无法恢复滚动位置')
-    }
-    navigate(`/admin/entities/${row.id}/fields${query ? `?${query}` : ''}`)
+      const saved = sessionStorage.getItem(returnKey)
+      if (!saved) return
+      const payload = JSON.parse(saved) as { query: string; scrollTop: number }
+      if (payload.query !== params.toString()) return
+      const timer = window.setTimeout(() => {
+        document.querySelector('.management-content')?.scrollTo(0, payload.scrollTop)
+        sessionStorage.removeItem(returnKey)
+      }, 0)
+      return () => window.clearTimeout(timer)
+    } catch { return }
+  }, [loading, params])
+
+  const design = (id: number) => {
+    const query = params.toString()
+    try {
+      sessionStorage.setItem(returnKey, JSON.stringify({
+        query, scrollTop: document.querySelector('.management-content')?.scrollTop || 0,
+      }))
+    } catch { message.warning('浏览器无法保存滚动位置') }
+    navigate('/admin/entities/' + id + (query ? '?' + query : ''))
   }
 
-  const onCreate = async () => {
-    const values = await form.validateFields()
+  const create = async () => {
+    if (creating) return
+    const values = await form.validateFields().catch(() => null)
+    if (!values) return
     setCreating(true)
     try {
-      await createEntity({
-        name: values.name,
-        api_name: values.api_name,
-        title_field: values.title_field || 'title',
-        acl_mode: values.acl_mode || 'all',
-        remark: values.remark || '',
-      })
-      message.success('实体已创建（草稿）')
-      setModalOpen(false)
+      const entity = await createEntity(values)
+      setOpen(false)
       form.resetFields()
-      void load()
-      void loadCounts()
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '创建失败')
-    } finally {
-      setCreating(false)
-    }
+      design(entity.id)
+    } catch (error) {
+      form.setFields([{ name: 'api_name', errors: [errorMessage(error, '创建失败')] }])
+    } finally { setCreating(false) }
   }
 
-  const onPublish = async (row: EntityListItem) => {
-    setStatusChangingId(row.id)
+  const manage = async (row: EntityListItem, action: 'delete' | 'enable' | 'disable') => {
+    setBusy(row.id)
     try {
-      const result = await publishEntity(row.id, false)
-      message.success(`已启用 v${result.version}${result.warning ? '：' + result.warning : ''}`)
-      void load()
-      void loadCounts()
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '启用失败')
-    } finally {
-      setStatusChangingId(undefined)
-    }
-  }
-
-  const onOffline = async (row: EntityListItem) => {
-    setStatusChangingId(row.id)
-    try {
-      await offlineEntity(row.id)
-      message.success('已禁用')
-      void load()
-      void loadCounts()
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '禁用失败')
-    } finally {
-      setStatusChangingId(undefined)
-    }
-  }
-
-  const onExport = async (row: EntityListItem) => {
-    setExportingId(row.id)
-    try {
-      const blob = await exportEntity(row.id, { keyword: keyword || undefined })
-      saveBlob(blob, `${row.name}-${dayjs().format('YYYYMMDD-HHmm')}.xlsx`)
-      message.success('导出成功')
-    } catch (err) {
-      message.error(errorMessage(err, '导出失败'))
-    } finally {
-      setExportingId(undefined)
-    }
-  }
-
-  const onDownloadTemplate = async (row: EntityListItem) => {
-    setTemplatingId(row.id)
-    try {
-      const blob = await downloadImportTemplate(row.id)
-      saveBlob(blob, `${row.name}-导入模板.xlsx`)
-      message.success('模板已下载')
-    } catch (err) {
-      message.error(errorMessage(err, '下载模板失败'))
-    } finally {
-      setTemplatingId(undefined)
-    }
+      if (action === 'delete') {
+        const current = await getEntityDraft(row.id)
+        await deleteInitialEntity(row.id, current?.revision ?? 0)
+      } else if (action === 'enable') {
+        await enableEntity(row.id)
+      } else {
+        await offlineEntity(row.id)
+      }
+      await load()
+    } catch (error) { message.error(errorMessage(error, '操作失败')) }
+    finally { setBusy(undefined) }
   }
 
   const columns: ColumnsType<EntityListItem> = [
-    {
-      title: '实体名称',
-      dataIndex: 'name',
-      width: 170,
-      render: (v: string, row) => (
-        <button
-          type="button"
-          className="entity-name-link"
-          onClick={() => navigate(`/admin/entities/${row.id}`)}
-        >
-          {v}
-        </button>
-      ),
-    },
-    {
-      title: 'API Name',
-      dataIndex: 'api_name',
-      width: 160,
-      ellipsis: true,
-      render: (v: string) => <span className="entity-api-name">{v}</span>,
-    },
-    {
-      title: '描述',
-      dataIndex: 'remark',
-      ellipsis: true,
-      render: (v: string) => <span className="entity-remark">{v || '—'}</span>,
-    },
-    {
-      title: '创建人',
-      dataIndex: 'creator_name',
-      width: 100,
-      ellipsis: true,
-      render: (v?: string) => <span className="entity-user-name">{v || '—'}</span>,
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'create_time',
-      width: 140,
-      render: (v: string) => <span className="entity-time">{formatDateTime(v)}</span>,
-    },
-    {
-      title: '最后修改人',
-      dataIndex: 'updater_name',
-      width: 110,
-      ellipsis: true,
-      render: (v?: string) => <span className="entity-user-name">{v || '—'}</span>,
-    },
-    {
-      title: '最后修改时间',
-      dataIndex: 'update_time',
-      width: 140,
-      render: (v: string) => <span className="entity-time">{formatDateTime(v)}</span>,
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 68,
-      render: (v: number) => {
-        const meta = STATUS_META[v] || STATUS_META[0]
-        return <span className={`entity-status-text ${meta.className}`}>{meta.text}</span>
-      },
-    },
-    {
-      title: '操作',
-      width: 390,
-      render: (_, row) => (
-        <div className="entity-row-actions">
-          {row.status === 1 ? (
-            <Popconfirm
-              title="确定禁用该实体？"
-              description="表与列会保留，仅不可访问"
-              onConfirm={() => void onOffline(row)}
-            >
-              <Button
-                size="small"
-                type="link"
-                loading={statusChangingId === row.id}
-              >
-                禁用
-              </Button>
-            </Popconfirm>
-          ) : (
-            <Button
-              size="small"
-              type="link"
-              loading={statusChangingId === row.id}
-              onClick={() => void onPublish(row)}
-            >
-              启用
-            </Button>
-          )}
-          <Button size="small" type="link" onClick={() => setImportTarget(row)}>
-            导入
-          </Button>
-          <Button
-            size="small"
-            type="link"
-            onClick={() => openFields(row)}
-          >
-            字段
-          </Button>
-          <Button
-            size="small"
-            type="link"
-            loading={exportingId === row.id}
-            onClick={() => void onExport(row)}
-          >
-            导出
-          </Button>
-          <Button
-            size="small"
-            type="link"
-            loading={templatingId === row.id}
-            onClick={() => void onDownloadTemplate(row)}
-          >
-            下载模板
-          </Button>
-          <Button
-            size="small"
-            type="link"
-            onClick={() => setSaveTemplateTarget(row)}
-          >
-            保存模板
-          </Button>
-          <Button
-            size="small"
-            type="link"
-            onClick={() => setCopyTarget(row)}
-          >
-            复制结构
-          </Button>
-        </div>
-      ),
-    },
+    { title: '实体名称', dataIndex: 'name', render: (name: string, row) => <Button type="link" onClick={() => design(row.id)}>{name}</Button> },
+    { title: 'API Name', dataIndex: 'api_name', ellipsis: true },
+    { title: '状态', dataIndex: 'status', render: (value: number, row) => <Space wrap>
+      <Tag color={value === 1 ? 'green' : value === 2 ? 'default' : 'blue'}>{statusOptions.find(item => item.value === String(value))?.label}</Tag>
+      {row.has_unpublished_changes && <Tag color="orange">有未发布修改</Tag>}
+    </Space> },
+    { title: '最近修改', render: (_, row) => <span>{row.updater_name || '—'} · {formatDateTime(row.update_time)}</span> },
+    { title: '操作', width: 140, render: (_, row) => <Space>
+      <Button type="link" onClick={() => design(row.id)}>设计</Button>
+      <Dropdown menu={{
+        items: [
+          { key: 'copy', label: '复制实体' },
+          row.status === 0 ? { key: 'delete', label: '删除草稿', danger: true }
+            : row.status === 1 ? { key: 'disable', label: '禁用', danger: true }
+              : { key: 'enable', label: '启用' },
+        ],
+        onClick: ({ key }) => {
+          if (key === 'copy') { copyForm.setFieldsValue({ name: row.name + ' 副本', api_name: row.api_name.slice(0, 48) + '_copy' }); setCopyTarget(row); return }
+          if (key === 'enable') { void manage(row, key); return }
+          if (key === 'delete' || key === 'disable') {
+            modal.confirm({
+              title: (key === 'delete' ? '删除草稿 ' : '禁用实体 ') + row.name + '？',
+              content: key === 'delete' ? '仅允许删除首次发布前且没有依赖的实体。' : '禁用后业务人员将无法访问该实体。',
+              okButtonProps: { danger: true },
+              onOk: () => manage(row, key),
+            })
+          }
+        },
+      }}><Button type="text" loading={busy === row.id} aria-label="更多操作">⋯</Button></Dropdown>
+    </Space> },
   ]
 
-  const statusOptions = STATUS_FILTERS.map((item) => {
-    const count = counts[String(item.key)]
-    return {
-      value: item.key,
-      label: `${item.label}${count == null ? '' : ` (${count >= 100 ? '99+' : count})`}`,
-    }
-  })
-
-  return (
-    <>
-      <div className="entity-manage">
-        <div className="entity-manage-head">
-          <div className="entity-manage-title">
-            <h2 className="page-title">实体管理</h2>
-            <Tooltip title="实体对应业务对象，可配置字段、布局、流程和权限">
-              <button type="button" className="entity-help-btn" aria-label="实体说明">
-                <Icon name="help" size={15} />
-              </button>
-            </Tooltip>
-          </div>
-          <span className="entity-manage-search">
-            <Icon name="search" size={14} />
-            <input
-              placeholder="搜索实体名称 / API Name"
-              value={keywordInput}
-              onChange={(e) => setKeywordInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  updateListQuery({ keyword: keywordInput, page: 1 })
-                }
-              }}
-            />
-          </span>
-          <Select
-            className="entity-status-filter"
-            aria-label="实体状态"
-            value={status}
-            options={statusOptions}
-            onChange={(value) => {
-              updateListQuery({ status: value, page: 1 })
-            }}
-          />
-          <div className="entity-manage-actions">
-            <Button
-              type="text"
-              className="entity-refresh-btn"
-              icon={<Icon name="refresh" size={16} />}
-              aria-label="刷新"
-              onClick={() => void load()}
-            />
-            <Button onClick={() => navigate('/admin/entities/import')}>导入实体</Button>
-            <Button onClick={() => navigate('/admin/entity-templates')}>实体模板</Button>
-            <Button type="primary" onClick={() => setModalOpen(true)}>
-              新建
-            </Button>
-          </div>
-        </div>
-
-        <Table
-          className="entity-manage-table"
-          rowKey="id"
-          size="small"
-          loading={loading}
-          dataSource={list}
-          columns={columns}
-          scroll={{ x: 1180 }}
-          pagination={{
-            current: page,
-            pageSize: limit,
-            total,
-            showSizeChanger: true,
-            onChange: (p, ps) => {
-              updateListQuery({ page: p, limit: ps })
-            },
-          }}
-        />
-        <div className="entity-manage-foot">
-          <span>当前实体个数 {total}</span>
-          <span className="entity-manage-foot-sep">|</span>
-          <span>点击实体名称可进入设计</span>
-        </div>
+  return <div className="entity-manage-page">
+    <div className="entity-manage-panel">
+      <div className="entity-manage-toolbar" style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
+        <Input.Search allowClear placeholder="搜索名称或 API Name" value={search} style={{ width: 270 }}
+          onChange={event => setSearch(event.target.value)} onSearch={value => patchQuery({ keyword: value.trim(), page: '' })} />
+        <Select aria-label="实体状态" value={status} options={statusOptions} onChange={value => patchQuery({ status: value === 'all' ? '' : value, page: '' })} />
+        <div style={{ flex: 1 }} />
+        <Dropdown.Button type="primary" onClick={() => {
+          manuallyNamed.current = false
+          form.resetFields()
+          setOpen(true)
+        }} menu={{ items: [{ key: 'excel', label: '从 Excel 创建' }], onClick: () => navigate('/admin/entities/import') }}>新建实体</Dropdown.Button>
       </div>
-
-      {importTarget && (
-        <EntityImportModal
-          entity={importTarget}
-          onClose={() => setImportTarget(null)}
-          onImported={() => void load()}
-        />
-      )}
-
-      {saveTemplateTarget && (
-        <SaveEntityTemplateModal
-          open
-          entityId={saveTemplateTarget.id}
-          entityName={saveTemplateTarget.name}
-          onClose={() => setSaveTemplateTarget(null)}
-          onSaved={() => void load()}
-        />
-      )}
-
-      <EntityTemplateInstantiateModal
-        open={Boolean(copyTarget)}
-        mode="copy"
-        sourceEntity={
-          copyTarget
-            ? {
-                id: copyTarget.id,
-                name: copyTarget.name,
-                api_name: copyTarget.api_name,
-              }
-            : null
-        }
-        onClose={() => setCopyTarget(null)}
-        onCreated={() => {
-          void load()
-          void loadCounts()
-        }}
-      />
-
-      <Modal
-        title="新建实体"
-        open={modalOpen}
-        onOk={() => void onCreate()}
-        confirmLoading={creating}
-        onCancel={() => setModalOpen(false)}
-        destroyOnHidden
-      >
-        <Form form={form} layout="vertical" initialValues={{ acl_mode: 'all', title_field: 'title' }}>
-          <Form.Item
-            name="name"
-            label="实体名称"
-            rules={[
-              { required: true, message: '实体名称不能为空' },
-              { max: 64, message: '实体名称不能超过 64 个字符' },
-            ]}
-          >
-            <Input placeholder="如：客户" />
-          </Form.Item>
-          <Form.Item
-            name="api_name"
-            label="API 名称（小写字母/数字/下划线，发布后不可修改）"
-            rules={[
-              { required: true, message: '请输入 API 名称' },
-              { pattern: /^[a-z][a-z0-9_]{1,63}$/, message: 'API 名称不合法：小写字母开头，仅允许小写字母/数字/下划线，2-64 位' },
-            ]}
-          >
-            <Input placeholder="如：customer" />
-          </Form.Item>
-          <Form.Item name="title_field" label="标题字段" tooltip="列表与关联展示使用的标题列，默认 title">
-            <Input placeholder="title" />
-          </Form.Item>
-          <Form.Item name="acl_mode" label="记录级权限">
-            <Select
-              options={[
-                { value: 'all', label: '全部可见' },
-                { value: 'dept', label: '本部门可见' },
-                { value: 'private', label: '仅创建人可见' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item name="remark" label="备注">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </>
-  )
+      <Table rowKey="id" size="middle" loading={loading} dataSource={entities} columns={columns}
+        pagination={{ current: page, pageSize: limit, total, showSizeChanger: true, showTotal: count => '共 ' + count + ' 项',
+          onChange: (next, size) => patchQuery({ page: String(next), limit: String(size) }) }} />
+    </div>
+    <Modal open={!!copyTarget} title="复制实体" okText="复制并设计" cancelText="取消" confirmLoading={copying}
+      onCancel={() => setCopyTarget(null)} onOk={async () => {
+        if (!copyTarget || copying) return
+        const values = await copyForm.validateFields().catch(() => null)
+        if (!values) return
+        setCopying(true)
+        try {
+          const result = await copySavedEntityDesign(copyTarget.id, values)
+          setCopyTarget(null)
+          design(result.id)
+        } catch (error) { copyForm.setFields([{ name: 'api_name', errors: [errorMessage(error, '复制失败')] }]) }
+        finally { setCopying(false) }
+      }}>
+      <Form form={copyForm} layout="vertical">
+        <Form.Item name="name" label="实体名称" rules={[{ required: true }, { max: 64 }]}><Input /></Form.Item>
+        <Form.Item name="api_name" label="API Name" rules={[{ required: true }, { pattern: /^[a-z][a-z0-9_]{1,52}$/ }]}><Input /></Form.Item>
+      </Form>
+      <p style={{ color: '#64748b' }}>复制已保存的设计及专属子表。新实体默认仅本人记录可见，发布前请检查角色授权。</p>
+    </Modal>
+    <Modal open={open} title="新建实体" okText="创建并设计" cancelText="取消" confirmLoading={creating}
+      onCancel={() => setOpen(false)} onOk={() => void create()}>
+      <Form form={form} layout="vertical" onValuesChange={(changed, values) => {
+        if ('api_name' in changed) manuallyNamed.current = true
+        if ('name' in changed && !manuallyNamed.current) form.setFieldValue('api_name', suggestEntityName(values.name))
+      }}>
+        <Form.Item name="name" label="实体名称" rules={[{ required: true, message: '请输入实体名称' }, { max: 64 }]}>
+          <Input placeholder="销售合同" autoFocus />
+        </Form.Item>
+        <Form.Item name="api_name" label="API Name" rules={[{ required: true, message: '请输入英文 API Name' }, { pattern: /^[a-z][a-z0-9_]{1,52}$/, message: '小写字母开头，仅允许英文、数字和下划线，2–53 位' }]}>
+          <Input placeholder="sales_contract" />
+        </Form.Item>
+      </Form>
+    </Modal>
+  </div>
 }

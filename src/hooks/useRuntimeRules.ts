@@ -32,7 +32,8 @@ interface UseRuntimeRulesOptions {
   initialValues?: Record<string, unknown>
 }
 
-function evaluateFormulas(
+/** Evaluate related computed fields in dependency order for form and detail previews. */
+export function evaluateFormulas(
   values: Record<string, unknown>,
   formulas: Array<{ target: string; config: FormulaConfig }>,
   fieldTypes: Record<string, string>,

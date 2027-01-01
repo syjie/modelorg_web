@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App as AntdApp, ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
@@ -19,6 +20,19 @@ describe('AttachmentInput', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+  })
+
+  it('试填文件仅保存在当前组件，不请求附件接口', async () => {
+    function Preview() {
+      const [value, setValue] = useState<number[]>([])
+      return <AntdApp><AttachmentInput previewOnly value={value} onChange={setValue} accept="image/*" /></AntdApp>
+    }
+    const { container } = render(<Preview />)
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['image'], '试填.png', { type: 'image/png' })] } })
+    expect(await screen.findByText('试填.png')).toBeTruthy()
+    expect(uploadAttachment).not.toHaveBeenCalled()
+    expect(fetchAttachments).not.toHaveBeenCalled()
   })
 
   it('展示已有附件名称，上传成功后追加附件 ID', async () => {

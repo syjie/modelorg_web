@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   forwardRef,
   useCallback,
   useEffect,
@@ -8,7 +10,8 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
-import { Button, Collapse, Steps, Tabs } from 'antd'
+import DescriptionText from './DescriptionText'
+import { Alert, Button, Collapse, Divider, Steps, Tabs } from 'antd'
 
 import {
   collectLayoutFields,
@@ -17,13 +20,18 @@ import {
   type FormLayoutDeviceSettings,
   type FormLayoutNode,
   type FormLayoutSection,
+  type FormLayoutReference,
 } from '../../utils/process/formLayout'
+
+type ReferenceRenderer = (reference: FormLayoutReference, title: string) => ReactNode
+const ReferenceContext = createContext<ReferenceRenderer | undefined>(undefined)
 
 interface FormLayoutRendererProps {
   layout: FormLayout | null
   detailFields?: string[]
   fields: string[]
   renderField: (field: string) => ReactNode
+  renderReference?: ReferenceRenderer
   empty?: ReactNode
   fallbackClassName?: string
   device?: 'desktop' | 'mobile'
@@ -185,6 +193,7 @@ function LayoutNodeView({
   errorFields = [],
   locateSequence = 0,
 }: LayoutNodeViewProps) {
+  const renderReference = useContext(ReferenceContext)
   const hasError = errorFields.some((field) => nodeContainsField(node, field))
   const [collapseOpen, setCollapseOpen] = useState(
     node.type === 'collapse' ? node.defaultOpen || hasError : false,
@@ -224,13 +233,17 @@ function LayoutNodeView({
     )
   }
   if (node.type === 'group') {
+    if (node.reference) return renderReference?.(node.reference, node.title) ?? null
+    if (node.description !== undefined) return node.noticeStyle === 'info' || node.noticeStyle === 'warning'
+      ? <Alert showIcon type={node.noticeStyle} message={<DescriptionText value={node.description} />} />
+      : <p style={{ margin: 0, color: '#475569' }}><DescriptionText value={node.description} /></p>
     return (
       <section
         className="form-layout-group"
         data-layout-node={node.id}
         style={gridStyle(settings)}
       >
-        <h4>{node.title}</h4>
+        {node.groupStyle === 'divider' ? <Divider style={{ gridColumn: '1 / -1' }} /> : <h4>{node.title}</h4>}
         <LayoutChildren
           nodes={node.children}
           renderField={renderField}
@@ -357,6 +370,7 @@ const FormLayoutRenderer = forwardRef<
   detailFields = [],
   fields,
   renderField,
+  renderReference,
   empty = null,
   fallbackClassName = 'form-grid',
   device,
@@ -466,7 +480,7 @@ const FormLayoutRenderer = forwardRef<
   } as CSSProperties
 
   return (
-    <div
+    <ReferenceContext.Provider value={renderReference}><div
       ref={rootRef}
       className="form-layout-root"
       data-device={effectiveDevice}
@@ -486,7 +500,7 @@ const FormLayoutRenderer = forwardRef<
       {detailFields.filter(field => !placed.has(field)).map(field => (
         <div key={field} data-form-field={field} style={{ gridColumn: '1 / -1' }}>{renderField(field)}</div>
       ))}
-    </div>
+    </div></ReferenceContext.Provider>
   )
 })
 

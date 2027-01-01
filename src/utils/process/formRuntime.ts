@@ -27,7 +27,7 @@ const runtimeFieldFromRule = (
     id: -(index + 1),
     entity_id: entityId,
     field,
-    type,
+    type: type === 'signature' && rule.props?.signature_mode !== 'handwritten' ? 'attachment' : type,
     label: getRuleTitle(rule),
     validate_json: { required: isRuleRequired(rule) },
     options_json: getRuleOptions(rule),

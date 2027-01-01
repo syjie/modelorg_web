@@ -50,6 +50,10 @@ export default function EntityRecords() {
     try {
       const entityDetail = await fetchEntityDetail(entityId)
       setDetail(entityDetail)
+      if (entityDetail.record_permissions?.can_view === false) {
+        setLoadError('无权限访问该实体的记录，请联系管理员授权。')
+        return
+      }
       if (entityDetail.entity.status !== 1) {
         return
       }

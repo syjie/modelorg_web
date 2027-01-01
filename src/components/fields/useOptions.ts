@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import type { EntityFieldDTO } from '../../api/entity'
+import { fetchOrganizationFieldOptions } from '../../api/organizationFields'
 import { fetchDepts, fetchUsers } from '../../api/system'
 import { fieldOptions, type FieldOption, runtimeFieldType } from './types'
 
@@ -39,6 +40,13 @@ export function useFieldOptionsState(field: EntityFieldDTO | undefined) {
       return () => {
         active = false
       }
+    }
+    if (['member', 'department'].includes(field.type) && field.props_json?.designer_component === field.type) {
+      if (field.id <= 0 || field.entity_id <= 0) { setOptions([]); return }
+      fetchOrganizationFieldOptions(field.entity_id, field.id).then(result => {
+        if (active) setOptions(result)
+      }, () => { if (active) { setOptions([]); setError('组织候选加载失败') } })
+      return () => { active = false }
     }
     if (field.type === 'member') {
       fetchUsers()

@@ -42,7 +42,7 @@ describe('ManagementLayout', () => {
   it('提供固定配置导航，不混入应用运行能力', async () => {
     const { container } = renderLayout()
 
-    expect(screen.getByText('南模生物 · 管理端')).toBeTruthy()
+    expect(screen.getByText('ModelOrg · 管理端')).toBeTruthy()
     expect(container.querySelector('.brand-mark')).toBeNull()
     expect(screen.getByText('实体配置内容')).toBeTruthy()
     expect(screen.getByText('实体管理')).toBeTruthy()
@@ -59,7 +59,7 @@ describe('ManagementLayout', () => {
     renderLayout('/admin/flows/71')
 
     expect(screen.getByText('流程设计内容')).toBeTruthy()
-    expect(screen.getByText('南模生物 · 管理端')).toBeTruthy()
+    expect(screen.getByText('ModelOrg · 管理端')).toBeTruthy()
     expect(screen.queryByLabelText('管理端导航')).toBeNull()
     expect(screen.queryByText('实体管理')).toBeNull()
   })
@@ -68,7 +68,7 @@ describe('ManagementLayout', () => {
     renderLayout('/admin/entities/93')
 
     expect(screen.getByText('实体设计内容')).toBeTruthy()
-    expect(screen.queryByText('南模生物 · 管理端')).toBeNull()
+    expect(screen.queryByText('ModelOrg · 管理端')).toBeNull()
     expect(screen.queryByLabelText('管理端导航')).toBeNull()
     expect(screen.queryByText('实体管理')).toBeNull()
   })

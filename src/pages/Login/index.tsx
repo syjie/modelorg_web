@@ -4,6 +4,7 @@ import { App, Button, Form, Input } from 'antd'
 
 import { fetchMe, login } from '../../api/auth'
 import { useAuthStore } from '../../store/auth'
+import { APP_BRAND } from '../../theme/brand'
 
 interface LoginForm {
   username: string
@@ -37,10 +38,10 @@ export default function Login() {
     <div className="login-page">
       <div className="login-card">
         <div className="login-brand">
-          <span>南模生物</span>
+          <span>{APP_BRAND}</span>
         </div>
         <h1 className="login-title">欢迎登录</h1>
-        <p className="login-sub">ModelOrg 后台管理系统</p>
+        <p className="login-sub">{APP_BRAND} 后台管理系统</p>
         <Form<LoginForm> layout="vertical" onFinish={onFinish} requiredMark={false}>
           <Form.Item
             name="username"

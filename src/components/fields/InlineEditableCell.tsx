@@ -95,7 +95,7 @@ export default function InlineEditableCell({
           onClick={startEdit}
           style={{ minHeight: 24, cursor: editable ? 'pointer' : 'default', padding: '4px 0' }}
         >
-          <FieldValue field={field} value={displayValue()} />
+          <FieldValue field={field} value={displayValue()} organizationLabels={record.__organization_labels} />
         </div>
       </Tooltip>
     )

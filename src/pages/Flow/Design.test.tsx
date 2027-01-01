@@ -1367,6 +1367,9 @@ describe('流程设计器 /admin/flows/:id', () => {
       order.push('save')
       return mergeSavedDetail(draft, payload)
     })
+    vi.mocked(validateFlowDesign).mockResolvedValue({
+      valid: true, issues: [], counts: { error: 0, warning: 0, suggestion: 0 },
+    })
     vi.mocked(publishFlowDefinition).mockImplementation(async () => {
       order.push('publish')
       return { version: 2, status: 1 }
@@ -1376,6 +1379,9 @@ describe('流程设计器 /admin/flows/:id', () => {
     expect(await screen.findByText('费用报销单')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '发布流程' }))
+    expect(await screen.findByText('检查通过。确认后将生成新的线上版本，新发起的申请将使用该版本。')).toBeTruthy()
+    expect(publishFlowDefinition).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('确认发布'))
     await waitFor(() => expect(publishFlowDefinition).toHaveBeenCalledWith(1))
 
     expect(order).toEqual(['save', 'publish'])

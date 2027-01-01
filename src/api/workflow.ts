@@ -154,6 +154,7 @@ export interface FlowInitialFieldInput {
 }
 
 export interface CreateFlowDefinitionPayload {
+  managed_design?: boolean
   name: string
   form_mode: FlowFormMode
   entity_id?: number
@@ -224,6 +225,7 @@ export interface FlowTaskDTO {
   due_time?: string | null
   urged_count: number
   is_current: boolean
+  round?: number
   branch_id?: number
   handle_time?: string | null
   create_time: string
@@ -474,6 +476,7 @@ export interface FlowDesignChange {
 }
 
 export interface FlowReleasePlan extends FlowDraftRevision {
+  entity_plan?: import("./entityDraft").DesignPlan
   validation: DesignCheckResult
   changes: FlowDesignChange[]
   fingerprint: string
@@ -865,8 +868,8 @@ export function fetchFlowInstanceDetail(id: number): Promise<FlowInstanceDetailD
   return http.get(`/flow/instances/${id}`)
 }
 
-export function submitFlowInstance(id: number): Promise<FlowInstanceDetailDTO> {
-  return http.post(`/flow/instances/${id}/submit`)
+export function submitFlowInstance(id: number, signatures?: Record<string, unknown>): Promise<FlowInstanceDetailDTO> {
+  return http.post(`/flow/instances/${id}/submit`, signatures ? { signatures } : undefined)
 }
 
 export function approveFlowTask(

@@ -216,6 +216,7 @@ export default function InstanceDetail() {
               </span>
             </div>
             <RecordPanel
+              instanceId={instance.id}
               entityId={detail.entity.id}
               fields={detail.fields}
               formJson={detail.flow.form_json}
@@ -233,6 +234,7 @@ export default function InstanceDetail() {
               ccs={detail.ccs}
               executions={detail.node_executions}
               activeNodeKeys={detail.active_node_keys}
+              logs={detail.logs}
             />
           </section>
 

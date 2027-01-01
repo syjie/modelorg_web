@@ -150,6 +150,24 @@ describe('MasterDetailEditor', () => {
     expect(screen.getByText('采购合计：2345.68')).toBeTruthy()
   })
 
+  it('preserves edits on separate pages and only submits the changed rows', async () => {
+    const onChange = vi.fn<(change: MasterDetailChange | null) => void>()
+    const rows = Array.from({ length: 26 }, (_, index) => ({
+      id: index + 1, name: `明细-${index + 1}`, update_time: '2026-12-24T10:00:00+08:00',
+    }))
+    render(wrap(<MasterDetailEditor relationId={7} targetEntityId={2} targetEntityName="采购明细"
+      list={list({ rows, total: rows.length })} onChange={onChange} />))
+    fireEvent.change(screen.getByDisplayValue('明细-1'), { target: { value: '第一页修改' } })
+    fireEvent.click(screen.getByTitle('2'))
+    fireEvent.change(screen.getByDisplayValue('明细-26'), { target: { value: '第二页修改' } })
+    fireEvent.click(screen.getByTitle('1'))
+    expect(screen.getByDisplayValue('第一页修改')).toBeTruthy()
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith({ relation_id: 7, rows: [
+      { op: 'update', id: 1, update_time: rows[0].update_time, fields: { name: '第一页修改' } },
+      { op: 'update', id: 26, update_time: rows[25].update_time, fields: { name: '第二页修改' } },
+    ] }))
+  })
+
   it('does not restore hidden columns from target metadata', async () => {
     vi.mocked(fetchEntityDetail).mockResolvedValue(targetDetail(list().fields))
     const view = render(wrap(

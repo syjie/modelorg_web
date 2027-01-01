@@ -7,6 +7,9 @@ import './styles/v3.css'
 
 import App from './App'
 import { v3Theme } from './theme/v3Theme'
+import { APP_BRAND } from './theme/brand'
+
+document.title = APP_BRAND
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

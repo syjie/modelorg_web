@@ -13,10 +13,12 @@ export interface MasterDetailLocalRow {
   key: string
   id?: number
   clientRowId?: string
+  placeholder?: boolean
   updateTime?: string
   original: Record<string, unknown>
   values: Record<string, unknown>
   lookupTitles?: Record<string, string>
+  organizationLabels?: unknown
   sortNo?: number
   originalSortNo?: number
 }
@@ -87,10 +89,12 @@ export function buildMasterDetailChange(
       continue
     }
     if (row.clientRowId) {
+      const fields = writableValues(row.values, writableFields)
+      if (!hasDetailValues(fields)) continue
       const change: MasterDetailRowChange = {
         op: 'create',
         client_row_id: row.clientRowId,
-        fields: writableValues(row.values, writableFields),
+        fields,
       }
       if (row.sortNo !== undefined) change.sort_no = row.sortNo
       changes.push(change)
@@ -245,4 +249,10 @@ function writableValues(
       value !== undefined && (!writableFields || writableFields.has(key))
     )),
   )
+}
+
+/** A zero or false input counts as a populated row; an untouched placeholder does not. */
+export function hasDetailValues(values: Record<string, unknown>): boolean {
+  return Object.values(values).some(value => value !== undefined && value !== null && value !== '' &&
+    (!Array.isArray(value) || value.length > 0))
 }

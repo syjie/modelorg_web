@@ -8,6 +8,7 @@ import { fetchMenuTree, type MenuDTO } from '../api/system'
 import { useAuthStore } from '../store/auth'
 import Icon, { resolveIconName } from '../components/icons'
 import { MESSAGE_CHANGED_EVENT } from '../utils/messageEvents'
+import { APP_BRAND } from '../theme/brand'
 
 interface FlatMenu {
   title: string
@@ -119,7 +120,7 @@ export default function AppLayout() {
   const [menuKeyword, setMenuKeyword] = useState('')
   const [searchText, setSearchText] = useState('')
   const [openGroups, setOpenGroups] = useState<Record<number, boolean>>({})
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 600px)').matches)
   const [unreadCount, setUnreadCount] = useState(0)
 
   useEffect(() => {
@@ -258,9 +259,11 @@ export default function AppLayout() {
         key={item.id}
         type="button"
         className={`menu-item${active ? ' is-active' : ''}`}
+        title={item.title}
         onClick={() => {
           if (item.path) {
             navigate(item.path)
+            if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 600px)').matches) setCollapsed(true)
           }
         }}
       >
@@ -288,7 +291,7 @@ export default function AppLayout() {
               <Icon name="menu_open" size={18} />
             </button>
           )}
-          <span className="brand-name">南模生物</span>
+          <span className="brand-name" title={APP_BRAND}>{APP_BRAND}</span>
         </div>
         <div className="topbar-right">
           <div className="tb-search">
@@ -335,7 +338,7 @@ export default function AppLayout() {
               },
             }}
           >
-            <span className="tb-user">
+            <span className="tb-user" title={user?.nickname || user?.username}>
               <Icon name="account_circle" size={22} className="tb-user-ico" />
               <span>{user?.nickname || user?.username || '加载中…'}</span>
               <Icon name="keyboard_arrow_down" size={14} />

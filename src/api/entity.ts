@@ -12,6 +12,8 @@ export interface EntityDTO {
   field_acl_enabled?: boolean
   design_revision?: number
   published_version_id?: number
+  owner_entity_id?: number
+  owner_field_code?: string
   status: 0 | 1 | 2
   version: number
   labels_json?: Record<string, unknown> | null
@@ -27,7 +29,10 @@ export interface EntityFieldOption {
   label: string
   value: string
   image?: string
+  color?: string
+  disabled?: boolean
   children?: EntityFieldOption[]
+  path?: Array<{ id: number; name: string }>
   record?: Record<string, unknown>
 }
 
@@ -106,6 +111,7 @@ export interface EntityDetailDTO {
   acls: Array<Record<string, any>>
   rules?: DesignRule[]
   enabled_count: number
+  record_permissions?: { can_view: boolean; can_create: boolean; can_edit: boolean; can_delete: boolean }
 }
 
 export interface EntityRolePermission {
@@ -294,7 +300,7 @@ export type EntityLayoutType = 'new' | 'detail' | 'list' | 'mobile'
 export interface LayoutFieldDTO {
   field: string
   visible: boolean
-  width: 'full' | 'half' | 'third'
+  width: 'full' | 'half' | 'third' | 'quarter' | 'twoThirds' | 'threeQuarters'
   placeholder?: string
   summary?: boolean
   group?: string
@@ -521,6 +527,7 @@ export function fetchEntityViewRecords(
 }
 
 export interface EntityListItem extends EntityDTO {
+  has_unpublished_changes?: boolean
   field_count: number
   creator_name?: string
   updater_name?: string
@@ -875,6 +882,7 @@ export interface EntityImportResult {
   success: number
   failed: EntityImportFailedRow[]
   record_ids: number[]
+  retry_csv?: string
 }
 
 export interface EntityDefinitionImportResult {
@@ -1505,4 +1513,8 @@ export function mapEntitySimulationToFlow(
   input: EntityFlowSimulationMappingInput,
 ): Promise<EntityFlowSimulationMappingResult> {
   return http.post(`/entity/${entityId}/simulate/flows/${flowId}/mapping`, input)
+}
+
+export function enableEntity(id: number): Promise<{ status: string }> {
+  return http.post('/admin/entities/' + id + '/enable')
 }

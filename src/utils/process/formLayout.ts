@@ -23,9 +23,14 @@ export type FormLayoutGridNode = FormLayoutNodeBase & {
   children: FormLayoutNode[]
 }
 
+export type FormLayoutReference = { lookup_field: string; source_field: string }
 export type FormLayoutGroupNode = FormLayoutNodeBase & {
   type: 'group'
   title: string
+  description?: string
+  reference?: FormLayoutReference
+  groupStyle?: 'card' | 'divider'
+  noticeStyle?: 'plain' | 'info' | 'warning'
   children: FormLayoutNode[]
 }
 
@@ -276,8 +281,12 @@ export const parseFormLayout = (
       }
       if (!id || !title || span === null ||
         (value.mobileSpan !== undefined && mobileSpan === undefined)) return null
+      const reference = isRecord(value.reference) && typeof value.reference.lookup_field === 'string' && typeof value.reference.source_field === 'string'
+        ? { lookup_field: value.reference.lookup_field, source_field: value.reference.source_field } : undefined
       return type === 'group'
-        ? { ...base, type, title, children }
+        ? { ...base, type, title, children, ...(typeof value.description === 'string' ? { description: value.description } : {}), ...(reference ? { reference } : {}),
+          ...(value.groupStyle === 'card' || value.groupStyle === 'divider' ? { groupStyle: value.groupStyle } : {}),
+          ...(value.noticeStyle === 'plain' || value.noticeStyle === 'info' || value.noticeStyle === 'warning' ? { noticeStyle: value.noticeStyle } : {}) }
         : {
             ...base,
             type,
@@ -769,7 +778,7 @@ const mapFieldReference = (
       }]
     }
     if (node.type === 'field') return mapper(node)
-    return [{ ...node, children: mapFieldReference(node.children, mapper) }]
+    return mapper({ ...node, children: mapFieldReference(node.children, mapper) })
   })
 
 export const removeLayoutField = (layout: FormLayout, field: string): FormLayout => ({
@@ -786,7 +795,9 @@ export const renameLayoutField = (
 ): FormLayout => ({
   ...layout,
   nodes: mapFieldReference(layout.nodes, (node) =>
-    node.type === 'field' && node.field === oldField ? [{ ...node, field: newField }] : [node],
+    node.type === 'field' && node.field === oldField ? [{ ...node, field: newField }]
+      : node.type === 'group' && node.reference?.lookup_field === oldField
+        ? [{ ...node, reference: { ...node.reference, lookup_field: newField } }] : [node],
   ),
 })
 

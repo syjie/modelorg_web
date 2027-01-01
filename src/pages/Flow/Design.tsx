@@ -14,6 +14,7 @@ import {
 } from 'antd'
 
 import type { EntityFieldOption, EntityListItem } from '../../api/entity'
+import { getEntityDraft, previewEntityDraft, publishEntityDraft } from '../../api/entityDraft'
 import { fetchEntities } from '../../api/entity'
 import type { DesignCheckResult, DesignIssue } from '../../api/design'
 import { ApiError } from '../../api/http'
@@ -895,7 +896,8 @@ export default function FlowDesign() {
     setActiveStep(step)
   }
 
-  const buildDesignPayload = (): SaveFlowDesignPayload => {
+  const buildDesignPayload = (snapshot: DesignUndoSnapshot = designSnapshotRef.current): SaveFlowDesignPayload => {
+    const { formJson, fillJson, nodes, name, icon, description, groupId, flowType, bgColor } = snapshot
     const normalizedForm = formForDesignSave(formJson)
     const normalizedFill = normalizeFillConfig(fillJson)
     return {
@@ -1271,10 +1273,63 @@ export default function FlowDesign() {
     try {
       const saved = await saveDesignInternal(true)
       if (!saved) return
-      setCommitting(true)
-      const result = await publishFlowDefinition(flowId)
-      message.success(`发布成功 v${result.version}`)
-      await loadDetail(false, selectedNodeId, false)
+      if (detail.definition.form_mode === 'self' && detail.entity.status === 0) {
+        const entityDraft = await getEntityDraft(detail.entity.id)
+        if (!entityDraft) throw new Error('私有表单设计草稿不存在')
+        const plan = await previewEntityDraft(entityDraft)
+        modal.confirm({
+          title: '联合发布流程与私有表单',
+          width: 680,
+          content: <div>
+            {plan.changes.map((change, index) => <div key={index}><Tag color={change.blocked ? 'red' : 'green'}>{change.blocked ? '阻断' : '通过'}</Tag>{change.message}</div>)}
+            {plan.ddl.length > 0 && <><p>请将结构准备 SQL 加入数据库迁移并执行后重新预演。</p><pre style={{ whiteSpace: 'pre-wrap', maxHeight: 260, overflow: 'auto' }}>{plan.ddl.join('\n\n')}</pre></>}
+            {plan.validation.issues.map((issue, index) => <div key={'issue' + index}>{issue.message}</div>)}
+          </div>,
+          okText: '确认联合发布', okButtonProps: { disabled: !plan.allowed },
+          onOk: async () => {
+            await publishEntityDraft(entityDraft, plan)
+            message.success('流程与私有表单已联合发布')
+            await loadDetail(false, selectedNodeId, false)
+          },
+        })
+        return
+      }
+      const savedSnapshot = savedDesignBaselineRef.current
+      if (!savedSnapshot) return
+      const snapshot = JSON.stringify(savedSnapshot)
+      const check = await validateFlowDesign(flowId, buildDesignPayload(savedSnapshot))
+      if (snapshot !== JSON.stringify(designSnapshotRef.current)) {
+        message.warning('设计已修改，请重新检查')
+        return
+      }
+      modal.confirm({
+        title: '流程发布检查',
+        width: 620,
+        content: <div>
+          <p>{check.valid ? '检查通过。确认后将生成新的线上版本，新发起的申请将使用该版本。' : '检查未通过，请先处理以下问题。'}</p>
+          {check.issues.map((issue, index) => <div key={index}><Tag color={issue.severity === 'error' ? 'red' : 'orange'}>{issue.severity === 'error' ? '错误' : '提示'}</Tag>{issue.message}</div>)}
+        </div>,
+        okText: '确认发布',
+        cancelText: '返回设计',
+        okButtonProps: { disabled: !check.valid },
+        onOk: async () => {
+          if (snapshot !== JSON.stringify(designSnapshotRef.current)) {
+            message.warning('设计已修改，请重新检查')
+            return
+          }
+          setCommitting(true)
+          try {
+            const result = await publishFlowDefinition(flowId)
+            message.success(`发布成功 v${result.version}`)
+            await loadDetail(false, selectedNodeId, false)
+          } catch (error) {
+            message.error(errorMessage(error, '发布流程失败'))
+            throw error
+          } finally {
+            setCommitting(false)
+          }
+        },
+      })
     } catch (error) {
       const nodeIds = extractErrorNodeIds(error)
       if (nodeIds.length > 0) {
