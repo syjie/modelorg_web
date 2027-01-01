@@ -27,6 +27,7 @@ import type { ColumnsType } from 'antd/es/table'
 import type {
   EntityDetailDTO,
   EntityFieldDTO,
+  EntityFieldOption,
   EntityListItem,
   EntityReferencesDTO,
   EntityReferenceDTO,
@@ -56,6 +57,8 @@ import FormulaEditor from '../../components/design/FormulaEditor'
 import type { FormulaConfig } from '../../utils/formula'
 import LookupConfigEditor from './LookupConfigEditor'
 import { useFieldEdits } from './useFieldEdits'
+import { useDesignTranslation } from '../../hooks/useDesignTranslation'
+import { uniqueTranslationCode } from '../../utils/designTranslation'
 import { useAuthStore } from '../../store/auth'
 
 const FIELD_STATE_TAG: Record<EntityReferenceDTO['state'], { color: string; text: string }> = {
@@ -800,6 +803,7 @@ export function FieldEditorModal({
 }) {
   const { message, modal } = App.useApp()
   const [form] = Form.useForm()
+  const translation = useDesignTranslation()
   const uid = useAuthStore((state) => state.user?.uid)
   const slot = editing ? String(editing.id) : template ? `copy-${template.id}` : 'new'
   const backupKey = uid ? `modelorg:entity-field:${uid}:${detail.entity.id}:${onDraft ? 'draft' : 'live'}:${slot}` : ''
@@ -891,6 +895,7 @@ export function FieldEditorModal({
         field: source.field,
         type: source.type,
         label: source.label,
+        labels_json: source.labels_json || {},
         validate_json: validateJSON,
         options_json: source.options_json || [],
         props_json: propsJSON,
@@ -918,7 +923,7 @@ export function FieldEditorModal({
     } else {
       form.resetFields()
       form.setFieldsValue({
-        validate_json: {}, options_json: [], props_json: {}, formula_json: undefined,
+        validate_json: {}, options_json: [], props_json: {}, labels_json: {}, formula_json: undefined,
       })
     }
     invalidateConstraintCheck()
@@ -928,6 +933,7 @@ export function FieldEditorModal({
   const relationOf = (fieldId: number) => detail.relations.find((r) => r.field_id === fieldId)
 
   const onSubmit = async () => {
+    if (translation.pending) return
     const values = await form.validateFields()
     const validateJSON: Record<string, unknown> = { ...(values.validate_json || {}) }
     const textFormat = normalizeTextFormat(validateJSON.format)
@@ -948,7 +954,8 @@ export function FieldEditorModal({
     const payload: {
       label: string
       validate_json?: Record<string, unknown>
-      options_json?: Array<{ label: string; value: string }>
+      labels_json?: Record<string, unknown>
+      options_json?: EntityFieldOption[]
       props_json?: Record<string, unknown>
       formula_json?: FormulaConfig | null
       default_source?: string
@@ -956,8 +963,9 @@ export function FieldEditorModal({
       relation?: Partial<EntityRelationDTO>
     } = {
       label: values.label,
+      labels_json: { ...editing?.labels_json, ...template?.labels_json, ...values.labels_json },
       validate_json: validateJSON,
-      options_json: ((values.options_json || []) as Array<{ value: string; label: string }>).map(option => ({ ...editing?.options_json?.find(previous => previous.value === option.value), ...option })),
+      options_json: ((values.options_json || []) as EntityFieldOption[]).map(option => ({ ...editing?.options_json?.find(previous => previous.value === option.value), ...option })),
       props_json: propsJSON,
       formula_json: formulaSupported && !propsJSON.aggregate && formulaValue?.expression?.trim()
         ? {
@@ -1008,7 +1016,7 @@ export function FieldEditorModal({
       } else {
         const input = { field: String(values.field), type: String(values.type), ...payload }
         if (published) {
-          const preview = await previewFields(detail.entity.id, [input])
+          const preview = await previewFields(detail.entity.id, [{ ...input, options_json: input.options_json?.map(option => ({ ...option })) }])
           if (!preview.valid || preview.rows.length !== 1 || preview.mode !== 'immediate_add_column') {
             message.error(preview.issues.map((issue) => issue.message).join('、') || '实体状态已变化，请刷新字段列表')
             return
@@ -1093,7 +1101,8 @@ export function FieldEditorModal({
       open
       onCancel={() => { if (!submitting) onClose() }}
       onOk={() => void onSubmit()}
-      confirmLoading={submitting}
+      confirmLoading={submitting || translation.pending > 0}
+      okButtonProps={{ disabled: translation.pending > 0 }}
       width={720}
       destroyOnHidden
     >
@@ -1169,10 +1178,26 @@ export function FieldEditorModal({
             style={{ width: 220 }}
             rules={[{ required: true, message: '字段中文名（label）不能为空' }]}
           >
-            <Input placeholder="如：客户名称" />
+            <Input placeholder="如：客户名称" onBlur={event => {
+              const source = event.target.value
+              if (form.getFieldValue(['labels_json', 'en']) && (form.getFieldValue('field') || editing && published)) return
+              void translation.run('field-name', source, result => {
+                if (form.getFieldValue('label') !== source) return
+                if (!form.getFieldValue(['labels_json', 'en'])) form.setFieldValue(['labels_json', 'en'], result.text)
+                if (!(editing && published) && !form.getFieldValue('field') && result.code) {
+                  form.setFieldValue('field', uniqueTranslationCode(result.code, [
+                    ...detail.fields.map(item => item.field), 'id', 'title', 'owner', 'owner_dept', 'status', 'is_deleted', 'master_id', 'sort_no', 'create_uid', 'update_uid', 'create_time', 'update_time',
+                  ]))
+                }
+                recordChange()
+              })
+            }} />
           </Form.Item>
         </Space>
 
+        <Form.Item name={['labels_json', 'en']} label="英文名称">
+          <Input placeholder="输入中文名后自动翻译，可修改" />
+        </Form.Item>
         <Space style={{ display: 'flex' }} align="start">
           <Form.Item name="default_source" label="默认值来源" style={{ width: 200 }}>
             <Select
@@ -1399,12 +1424,28 @@ export function FieldEditorModal({
                   {fields.map((f) => (
                     <Space key={f.key} style={{ display: 'flex', marginBottom: 8 }}>
                       <Form.Item name={[f.name, 'label']} noStyle>
-                        <Input placeholder="选项名" style={{ width: 220 }} />
+                        <Input placeholder="选项名" style={{ width: 170 }} onBlur={event => {
+                          const source = event.target.value
+                          const initial = form.getFieldValue(['options_json', f.name]) as EntityFieldOption | undefined
+                          if (!initial || (initial.label_en && initial.value)) return
+                          void translation.run('option:' + f.key, source, result => {
+                            const options = (form.getFieldValue('options_json') || []) as EntityFieldOption[]
+                            const current = options[f.name]
+                            if (!current || current.label !== source || (initial.value && current.value !== initial.value)) return
+                            const path = ['options_json', f.name]
+                            if (!current.label_en) form.setFieldValue([...path, 'label_en'], result.text)
+                            if (!current.value && result.code) form.setFieldValue([...path, 'value'], uniqueTranslationCode(result.code, options.map(item => item.value)))
+                            recordChange()
+                          })
+                        }} />
+                      </Form.Item>
+                      <Form.Item name={[f.name, 'label_en']} noStyle>
+                        <Input placeholder="英文选项名" style={{ width: 170 }} />
                       </Form.Item>
                       <Form.Item name={[f.name, 'value']} noStyle>
                         <Input placeholder="选项值" style={{ width: 220 }} />
                       </Form.Item>
-                      <Button type="text" danger onClick={() => remove(f.name)}>
+                      <Button type="text" danger onClick={() => { translation.cancel(); remove(f.name) }}>
                         删除
                       </Button>
                     </Space>

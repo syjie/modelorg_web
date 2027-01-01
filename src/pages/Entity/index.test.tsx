@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EntityListItem } from '../../api/entity'
 import { createEntity, fetchEntities } from '../../api/entity'
 import EntityList from './index'
+import * as designTranslation from '../../utils/designTranslation'
 
 vi.mock('../../api/entity', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../api/entity')>(),
@@ -36,7 +37,7 @@ describe('实体管理所见即所得入口', () => {
     vi.mocked(createEntity).mockResolvedValue({ ...entity, id: 2, status: 0 })
     window.sessionStorage.clear()
   })
-  afterEach(() => { cleanup(); vi.clearAllMocks() })
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks() })
 
   it('五列管理表仅请求当前筛选，并展示未发布修订', async () => {
     renderPage()
@@ -71,4 +72,20 @@ describe('实体管理所见即所得入口', () => {
     await waitFor(() => expect(createEntity).toHaveBeenCalledWith({ name: '采购订单', api_name: 'my_contract' }))
     expect(await screen.findByText('实体设计页')).toBeTruthy()
   })
+  it('未知中文失焦后自动填充英文名称及编码，保存译文', async () => {
+    vi.spyOn(designTranslation, 'translateDesignText').mockResolvedValue({ text: 'Inspection record', code: 'inspection_record' })
+    renderPage()
+    await screen.findByText('客户')
+    fireEvent.click(screen.getByRole('button', { name: '新建实体' }))
+    const name = await screen.findByLabelText('实体名称')
+    fireEvent.change(name, { target: { value: '巡检记录' } })
+    fireEvent.blur(name)
+    await waitFor(() => expect((screen.getByLabelText('API Name') as HTMLInputElement).value).toBe('inspection_record'))
+    expect((screen.getByLabelText('英文名称') as HTMLInputElement).value).toBe('Inspection record')
+    fireEvent.click(screen.getByRole('button', { name: '创建并设计' }))
+    await waitFor(() => expect(createEntity).toHaveBeenCalledWith({
+      name: '巡检记录', api_name: 'inspection_record', labels_json: { en: 'Inspection record' },
+    }))
+  })
+
 })

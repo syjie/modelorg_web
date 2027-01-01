@@ -1,3 +1,4 @@
+import { useDesignTranslation } from '../../hooks/useDesignTranslation'
 import {
   useCallback,
   useEffect,
@@ -1345,6 +1346,8 @@ interface BasePrimaryFieldFormValues {
 
 interface BaseInfoFormValues {
   name: string
+  name_en?: string
+  remark_en?: string
   acl_mode: string
   remark?: string
   features?: string[]
@@ -1378,6 +1381,7 @@ function BaseInfoPanel({
 }) {
   const { message } = App.useApp()
   const [form] = Form.useForm()
+  const translation = useDesignTranslation()
   const [saving, setSaving] = useState(false)
   const [drySql, setDrySql] = useState<string[] | null>(null)
   const [warning, setWarning] = useState('')
@@ -1432,6 +1436,8 @@ function BaseInfoPanel({
     setIcon(savedIcon)
     form.setFieldsValue({
       name: e.name,
+      name_en: typeof labels.en === 'string' ? labels.en : '',
+      remark_en: typeof labels.remark_en === 'string' ? labels.remark_en : '',
       acl_mode: e.acl_mode,
       remark: e.remark,
       features: ENTITY_FEATURE_OPTIONS.map((option) => option.value).filter(
@@ -1509,6 +1515,7 @@ function BaseInfoPanel({
   }
 
   const onSave = async (): Promise<boolean> => {
+    if (translation.pending) return false
     let values: BaseInfoFormValues
     try {
       values = (await form.validateFields()) as BaseInfoFormValues
@@ -1538,6 +1545,8 @@ function BaseInfoPanel({
         remark: values.remark || '',
         labels_json: {
           ...existingLabels,
+          ...(values.name_en || existingLabels.en !== undefined ? { en: values.name_en || '' } : {}),
+          ...(values.remark_en || existingLabels.remark_en !== undefined ? { remark_en: values.remark_en || '' } : {}),
           icon,
           features: featureConfig,
           primary_field: {
@@ -1663,8 +1672,14 @@ function BaseInfoPanel({
                     { max: 64, message: '实体名称不能超过 64 个字符' },
                   ]}
                 >
-                  <Input />
+                  <Input onBlur={event => {
+                    const source = event.target.value
+                    if (!form.getFieldValue('name_en')) void translation.run('name', source, result => {
+                      if (form.getFieldValue('name') === source && !form.getFieldValue('name_en')) form.setFieldValue('name_en', result.text)
+                    })
+                  }} />
                 </Form.Item>
+                <Form.Item name="name_en" label="英文名称"><Input placeholder="自动翻译，可修改" /></Form.Item>
                 <Form.Item
                   label="API Name"
                   tooltip="实体创建后 API 名称不可修改"
@@ -1698,8 +1713,14 @@ function BaseInfoPanel({
                   />
                 </Form.Item>
                 <Form.Item name="remark" label="描述" className="base-full">
-                  <Input.TextArea rows={3} placeholder="请输入描述" />
+                  <Input.TextArea rows={3} placeholder="请输入描述" maxLength={255} onBlur={event => {
+                    const source = event.target.value
+                    if (!form.getFieldValue('remark_en')) void translation.run('remark', source, result => {
+                      if (form.getFieldValue('remark') === source && !form.getFieldValue('remark_en')) form.setFieldValue('remark_en', result.text)
+                    })
+                  }} />
                 </Form.Item>
+                <Form.Item name="remark_en" label="英文描述" className="base-full"><Input.TextArea rows={3} /></Form.Item>
                 <Form.Item label="实体图标" className="base-full">
                   <div className="base-icon-picker">
                     <div className="base-icon-preview">
@@ -1869,7 +1890,7 @@ function BaseInfoPanel({
 
           <div className="base-action-bar">
             <Space>
-              <Button type="primary" loading={saving} onClick={() => void onSave()}>
+              <Button type="primary" loading={saving || translation.pending > 0} onClick={() => void onSave()}>
                 保存
               </Button>
               <Button onClick={() => void preview()}>发布</Button>

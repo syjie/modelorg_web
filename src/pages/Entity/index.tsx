@@ -7,6 +7,7 @@ import { copySavedEntityDesign, deleteInitialEntity, getEntityDraft } from '../.
 import { errorMessage } from '../../utils/error'
 import { formatDateTime } from '../../utils/format'
 import { suggestEntityName } from '../../utils/entityNames'
+import { useDesignTranslation } from '../../hooks/useDesignTranslation'
 
 const statusOptions = [
   { value: 'all', label: '全部' }, { value: '0', label: '草稿' },
@@ -21,7 +22,7 @@ export default function EntityList() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const { message, modal } = App.useApp()
-  const [form] = Form.useForm<{ name: string; api_name: string }>()
+  const [form] = Form.useForm<{ name: string; api_name: string; remark?: string; labels_json?: { en?: string; remark_en?: string } }>()
   const [entities, setEntities] = useState<EntityListItem[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -32,6 +33,7 @@ export default function EntityList() {
   const [copying, setCopying] = useState(false)
   const [busy, setBusy] = useState<number>()
   const manuallyNamed = useRef(false)
+  const translation = useDesignTranslation()
   const requestSequence = useRef(0)
   const keyword = params.get('keyword') || ''
   const [search, setSearch] = useState(keyword)
@@ -91,12 +93,14 @@ export default function EntityList() {
   }
 
   const create = async () => {
-    if (creating) return
+    if (creating || translation.pending) return
     const values = await form.validateFields().catch(() => null)
     if (!values) return
     setCreating(true)
     try {
-      const entity = await createEntity(values)
+      const { name, api_name, remark, labels_json } = values
+      const labels = Object.fromEntries(Object.entries(labels_json || {}).filter(([, value]) => value !== undefined && value !== ''))
+      const entity = await createEntity({ name, api_name, ...(remark ? { remark } : {}), ...(Object.keys(labels).length ? { labels_json: labels } : {}) })
       setOpen(false)
       form.resetFields()
       design(entity.id)
@@ -162,6 +166,7 @@ export default function EntityList() {
         <Select aria-label="实体状态" value={status} options={statusOptions} onChange={value => patchQuery({ status: value === 'all' ? '' : value, page: '' })} />
         <div style={{ flex: 1 }} />
         <Dropdown.Button type="primary" onClick={() => {
+          translation.cancel()
           manuallyNamed.current = false
           form.resetFields()
           setOpen(true)
@@ -191,16 +196,40 @@ export default function EntityList() {
       <p style={{ color: '#64748b' }}>复制已保存的设计及专属子表。新实体默认仅本人记录可见，发布前请检查角色授权。</p>
     </Modal>
     <Modal open={open} title="新建实体" okText="创建并设计" cancelText="取消" confirmLoading={creating}
-      onCancel={() => setOpen(false)} onOk={() => void create()}>
+      onCancel={() => { translation.cancel(); setOpen(false) }} onOk={() => void create()} okButtonProps={{ disabled: translation.pending > 0 }}>
       <Form form={form} layout="vertical" onValuesChange={(changed, values) => {
         if ('api_name' in changed) manuallyNamed.current = true
         if ('name' in changed && !manuallyNamed.current) form.setFieldValue('api_name', suggestEntityName(values.name))
       }}>
         <Form.Item name="name" label="实体名称" rules={[{ required: true, message: '请输入实体名称' }, { max: 64 }]}>
-          <Input placeholder="销售合同" autoFocus />
+          <Input placeholder="销售合同" autoFocus onBlur={event => {
+            const source = event.target.value
+            if (form.getFieldValue(['labels_json', 'en']) && (manuallyNamed.current || form.getFieldValue('api_name'))) return
+            void translation.run('entity-name', source, result => {
+              if (form.getFieldValue('name') !== source) return
+              if (!form.getFieldValue(['labels_json', 'en'])) form.setFieldValue(['labels_json', 'en'], result.text)
+              if (!manuallyNamed.current && result.code) form.setFieldValue('api_name', result.code)
+            })
+          }} />
+        </Form.Item>
+        <Form.Item name={['labels_json', 'en']} label="英文名称">
+          <Input placeholder="输入中文后自动翻译，可修改" />
         </Form.Item>
         <Form.Item name="api_name" label="API Name" rules={[{ required: true, message: '请输入英文 API Name' }, { pattern: /^[a-z][a-z0-9_]{1,52}$/, message: '小写字母开头，仅允许英文、数字和下划线，2–53 位' }]}>
           <Input placeholder="sales_contract" />
+        </Form.Item>
+        <Form.Item name="remark" label="描述">
+          <Input.TextArea maxLength={255} onBlur={event => {
+            const source = event.target.value
+            if (!form.getFieldValue(['labels_json', 'remark_en'])) void translation.run('entity-remark', source, result => {
+              if (form.getFieldValue('remark') === source && !form.getFieldValue(['labels_json', 'remark_en'])) {
+                form.setFieldValue(['labels_json', 'remark_en'], result.text)
+              }
+            })
+          }} />
+        </Form.Item>
+        <Form.Item name={['labels_json', 'remark_en']} label="英文描述">
+          <Input.TextArea placeholder="自动翻译，可修改" />
         </Form.Item>
       </Form>
     </Modal>

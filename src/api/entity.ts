@@ -27,6 +27,7 @@ export interface EntityDTO {
 
 export interface EntityFieldOption {
   label: string
+  label_en?: string
   value: string
   image?: string
   color?: string
@@ -42,6 +43,7 @@ export interface EntityFieldDTO {
   field: string
   type: string
   label: string
+  labels_json?: Record<string, unknown> | null
   validate_json?: Record<string, any>
   options_json?: EntityFieldOption[]
   props_json?: Record<string, any>
@@ -261,6 +263,7 @@ export interface FieldInputDTO {
   field: string
   type: string
   label: string
+  labels_json?: Record<string, unknown>
   validate_json?: Record<string, unknown>
   options_json?: Array<Record<string, unknown>>
   props_json?: Record<string, unknown>
@@ -544,6 +547,7 @@ export function createEntity(data: {
   title_field?: string
   acl_mode?: string
   remark?: string
+  labels_json?: Record<string, unknown>
 }) {
   return http.post('/admin/entities', data) as Promise<EntityDTO>
 }
@@ -666,7 +670,8 @@ export function addField(
     type: string
     label: string
     validate_json?: Record<string, any>
-    options_json?: Array<{ label: string; value: string }>
+    labels_json?: Record<string, unknown>
+    options_json?: EntityFieldOption[]
     props_json?: Record<string, any>
     formula_json?: FormulaConfigDTO | null
     default_source?: string
@@ -682,7 +687,8 @@ export function updateField(
   data: {
     label: string
     validate_json?: Record<string, any>
-    options_json?: Array<{ label: string; value: string }>
+    labels_json?: Record<string, unknown>
+    options_json?: EntityFieldOption[]
     props_json?: Record<string, any>
     formula_json?: FormulaConfigDTO | null
     default_source?: string

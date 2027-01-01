@@ -1,4 +1,4 @@
-// 业务词表优先，未知中文由设计人员填写英文名称。
+// 常用业务词优先，其他名称由翻译服务提供建议。
 const names: Record<string, string> = {
   客户: 'customer', 客户名称: 'customer_name', 客户编号: 'customer_no', 签约客户: 'customer',
   销售合同: 'sales_contract', 合同名称: 'contract_name', 合同编号: 'contract_no',
@@ -9,13 +9,27 @@ const names: Record<string, string> = {
   付款方式: 'payment_method', 采购订单: 'purchase_order', 付款计划: 'payment_plan',
   备注: 'remarks', 附件: 'files', 合同附件: 'files', 税率: 'tax_rate', 税额: 'tax_amount',
   名称: 'name', 日期: 'date', 手机: 'mobile', 电话: 'phone', 邮箱: 'email', 地址: 'address',
-  人员: 'member', 部门: 'department',
+  人员: 'member', 部门: 'department', 员工: 'employee', 供应商: 'supplier',
+  设备: 'equipment', 设备维护计划: 'equipment_maintenance_plan', 维护计划: 'maintenance_plan',
+  审批状态: 'approval_status', 状态: 'status', 待审批: 'pending_approval', 已审批: 'approved',
+  已通过: 'approved', 已拒绝: 'rejected', 已驳回: 'rejected', 待处理: 'pending',
+  处理中: 'in_progress', 已完成: 'completed', 已取消: 'cancelled', 未开始: 'not_started',
+  启用: 'enabled', 禁用: 'disabled', 是: 'yes', 否: 'no', 正常: 'normal', 异常: 'abnormal',
+  男: 'male', 女: 'female', 其他: 'other', 高: 'high', 中: 'medium', 低: 'low',
+  优先级: 'priority', 创建时间: 'created_at', 更新时间: 'updated_at', 描述: 'description',
+  设备名称: 'equipment_name', 设备编号: 'equipment_no', 维修记录: 'maintenance_record',
+  项目: 'project', 项目名称: 'project_name', 项目编号: 'project_no', 负责人: 'owner',
+  开始日期: 'start_date', 结束日期: 'end_date', 订单: 'order', 订单编号: 'order_no',
+  地址信息: 'address_info', 类型: 'type', 类别: 'category', 付款状态: 'payment_status',
+  未付款: 'unpaid', 已付款: 'paid', 现金: 'cash', 转账: 'bank_transfer',
+  单行文本: 'text', 多行文本: 'textarea', 单选: 'radio', 多选: 'checkbox', 下拉选择: 'select',
+  选项: 'option', 新选项: 'new_option', '选项 1': 'option_1', '选项 2': 'option_2',
 }
 
 /** 返回词表命中的英文 API Name，英文输入按命名规则规范化。 */
 export function suggestEntityName(name: string): string {
   const text = name.trim()
-  if (names[text]) return names[text]
+  if (Object.prototype.hasOwnProperty.call(names, text)) return names[text]
   if (!/^[a-zA-Z][a-zA-Z0-9_ -]*$/.test(text)) return ''
   return text.toLowerCase().replace(/[ -]+/g, '_').slice(0, 53)
 }

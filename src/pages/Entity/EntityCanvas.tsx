@@ -22,6 +22,8 @@ import { collectLayoutFields, createLayoutContainerNode, dissolveLayoutNode, fin
 import { serialPreview } from '../../utils/serialPreview'
 import { shiftDecimalText } from '../../utils/decimal'
 import { suggestEntityName } from '../../utils/entityNames'
+import { translatedLabel, uniqueTranslationCode } from '../../utils/designTranslation'
+import { useDesignTranslation } from '../../hooks/useDesignTranslation'
 import { errorMessage } from '../../utils/error'
 import { DEFAULT_SOURCE_OPTIONS } from '../../utils/fieldConfig'
 import { saveBlob } from '../../utils/download'
@@ -46,11 +48,8 @@ function normalizeDraft(draft: EntityDraft): EntityDraft {
 }
 
 function nextName(design: DraftDesign, proposed: string, except?: number) {
-  const used = new Set(design.fields.filter(field => field.id !== except).map(field => field.field))
-  let name = proposed
-  let i = 2
-  while (used.has(name)) name = proposed + '_' + i++
-  return name
+  const used = design.fields.filter(field => field.id !== except).map(field => field.field)
+  return uniqueTranslationCode(proposed, [...used, 'id', 'title', 'owner', 'owner_dept', 'status', 'is_deleted', 'master_id', 'sort_no', 'create_uid', 'update_uid', 'create_time', 'update_time'], 63)
 }
 
 function newField(design: DraftDesign, component: EntityComponent): EntityFieldDTO {
@@ -112,8 +111,10 @@ export default function EntityCanvas() {
   const [projectionOpen, setProjectionOpen] = useState(false)
   const [aggregateFields, setAggregateFields] = useState<EntityFieldDTO[]>([])
   const [activeSections, setActiveSections] = useState<Record<string, string>>({})
+  const translation = useDesignTranslation()
   const manualNames = useRef(new Set<number>())
   const knownNewFields = useRef(new Set<number>())
+  const newOptionValues = useRef(new Set<string>())
   const design = draft?.design_json
   const tree = design && canvasLayout(design)
   const selectedNode = tree && selected ? findLayoutNode(tree, selected) : null
@@ -154,6 +155,7 @@ export default function EntityCanvas() {
 
   const adopt = (response: EntityDraft) => {
     const next = normalizeDraft(response)
+    newOptionValues.current.clear()
     setDraft(next)
     setBaseline(serialize(next.design_json))
     setConflict(undefined)
@@ -162,6 +164,10 @@ export default function EntityCanvas() {
 
   useEffect(() => {
     let active = true
+    translation.cancel()
+    manualNames.current.clear()
+    knownNewFields.current.clear()
+    newOptionValues.current.clear()
     setLoading(true)
     setLoadError('')
     setOffline(false)
@@ -222,7 +228,7 @@ export default function EntityCanvas() {
   }
 
   const save = async (publish = false) => {
-    if (!draft || !canWrite) return
+    if (!draft || !canWrite || translation.pending) return
     setBusy(true)
     try {
       const next = dirty ? await saveEntityDraft(draft) : draft
@@ -691,11 +697,85 @@ export default function EntityCanvas() {
       message.warning('选项名称重复，请修正后再添加')
       return
     }
-    if (labels.length) updateField({ ...selectedField, options_json: [
-      ...selectedOptions, ...labels.map(label => ({ value: 'opt_' + crypto.randomUUID().replace(/-/g, ''), label })),
-    ] })
+    if (labels.length) {
+      const options = labels.map(label => ({ value: 'opt_' + crypto.randomUUID().replace(/-/g, ''), label }))
+      options.forEach(option => newOptionValues.current.add(option.value))
+      updateField({ ...selectedField, options_json: [...selectedOptions, ...options] })
+      options.forEach(option => translateField(selectedField, option.label, 'option', option.value))
+    }
     setOptionPaste(false)
   }
+  // Apply asynchronous suggestions to the current revision and original field, even if selection changed.
+  const translateField = (field: EntityFieldDTO, source: string, key: string, optionValue?: string, owner = selectedChild?.parentFieldId) => {
+    const revision = draft.revision
+    const entityId = draft.entity_id
+    const requestKey = [owner, field.id, key, optionValue].join(':')
+    void translation.run(requestKey, source, result => {
+      setPlan(undefined)
+      setDraft(current => {
+        if (!current || current.entity_id !== entityId || current.revision !== revision) return current
+        const root = current.design_json
+        const child = root.owned_subtables?.find(item => item.field_id === owner)
+        if (owner !== undefined && !child) return current
+        let target = child?.design || root
+        const old = target.fields.find(item => item.id === field.id)
+        if (!old || old.is_system || old.status === 0) return current
+        let next = old
+        if (optionValue !== undefined) {
+          const option = old.options_json?.find(item => item.value === optionValue)
+          if (!option || option.label !== source || option.label_en) return current
+          // Existing option IDs are business values. Generate an English ID only for unreferenced new options.
+          const canRename = (old.id < 0 || newOptionValues.current.has(option.value)) && /^(option_\d+|opt_[a-f0-9]+)$/.test(option.value) &&
+            !hasLocalReferences(target, old) && !JSON.stringify(old.props_json?.default_value ?? '').includes(JSON.stringify(option.value))
+          const value = canRename && result.code ? uniqueTranslationCode(result.code, (old.options_json || []).filter(item => item !== option).map(item => item.value)) : option.value
+          next = { ...old, options_json: old.options_json?.map(item => item === option ? { ...item, label_en: result.text, value } : item) }
+        } else if (key === 'en') {
+          if (old.label !== source || translatedLabel(old.labels_json)) return current
+          const canRename = old.id < 0 && knownNewFields.current.has(old.id) && !manualNames.current.has(old.id) &&
+            old.field === field.field && !hasLocalReferences(target, old)
+          next = { ...old, labels_json: { ...old.labels_json, en: result.text },
+            field: canRename && result.code ? nextName(target, result.code, old.id) : old.field }
+        } else {
+          if (old.props_json?.[key] !== source || translatedLabel(old.labels_json, key + '_en')) return current
+          next = { ...old, labels_json: { ...old.labels_json, [key + '_en']: result.text } }
+        }
+        const previousTree = next.field !== old.field && !child ? canvasLayout(target) : undefined
+        target = { ...target, fields: target.fields.map(item => item.id === old.id ? next : item) }
+        if (previousTree) {
+          target = { ...target, entity: { ...target.entity, title_field: target.entity.title_field === old.field ? next.field : target.entity.title_field },
+            layouts: target.layouts.map(item => ({ ...item, schema_json: item.schema_json && { ...item.schema_json,
+              fields: Array.isArray(item.schema_json.fields) ? item.schema_json.fields.map((entry: LayoutFieldDTO) => entry.field === old.field ? { ...entry, field: next.field } : entry) : item.schema_json.fields,
+            } })) }
+          target = updateCanvasLayout(target, renameLayoutField(previousTree, old.field, next.field))
+        }
+        if (child) {
+          const parent = root.fields.find(item => item.id === child.field_id)
+          const fields = next.field === old.field ? root.fields : root.fields.map(item => {
+            const aggregate = item.props_json?.aggregate
+            return aggregate?.relation_field === parent?.field && aggregate?.source_field === old.field
+              ? { ...item, props_json: { ...item.props_json, aggregate: { ...aggregate, source_field: next.field } } } : item
+          })
+          target = { ...root, fields, owned_subtables: root.owned_subtables?.map(item => item.field_id === child.field_id ? { ...child, design: target } : item) }
+        }
+        return { ...current, design_json: target }
+      })
+    })
+  }
+
+  const translateEntity = (source: string, key: 'en' | 'remark_en') => {
+    const entityId = draft.entity_id
+    const revision = draft.revision
+    void translation.run('entity:' + key, source, result => {
+      setPlan(undefined)
+      setDraft(current => {
+        if (!current || current.entity_id !== entityId || current.revision !== revision) return current
+        const entity = current.design_json.entity
+        if ((key === 'en' ? entity.name : entity.remark) !== source || translatedLabel(entity.labels_json, key)) return current
+        return { ...current, design_json: { ...current.design_json, entity: { ...entity, labels_json: { ...entity.labels_json, [key]: result.text } } } }
+      })
+    })
+  }
+
   const titleEligible = !selectedChild && (selectedComponent?.key === 'input' || selectedField?.type === 'serial')
 
   const fieldProperties = selectedField && <Form layout="vertical" size="small" disabled={!canWrite || selectedField.is_system || selectedField.status === 0}>
@@ -704,9 +784,12 @@ export default function EntityCanvas() {
       const label = event.target.value
       const suggestion = knownNewFields.current.has(selectedField.id) && !manualNames.current.has(selectedField.id) && !hasLocalReferences(activeDesign, selectedField) ? suggestEntityName(label) : ''
       updateField({ ...selectedField, label, field: suggestion ? nextName(activeDesign, suggestion, selectedField.id) : selectedField.field })
+    }} onBlur={event => {
+      if (!translatedLabel(selectedField.labels_json)) translateField(selectedField, event.target.value, 'en')
     }} /></Form.Item>
-    <Form.Item label="API Name" required><Input key={selectedField.id + ':' + selectedField.field} defaultValue={selectedField.field} disabled={selectedField.id > 0 || hasLocalReferences(activeDesign, selectedField)} onBlur={event => {
-      manualNames.current.add(selectedField.id)
+    <Form.Item label="英文名称"><Input value={translatedLabel(selectedField.labels_json)} placeholder="自动翻译，可修改"
+      onChange={event => updateField({ ...selectedField, labels_json: { ...selectedField.labels_json, en: event.target.value } })} /></Form.Item>
+    <Form.Item label="API Name" required><Input key={selectedField.id + ':' + selectedField.field} defaultValue={selectedField.field} disabled={selectedField.id > 0 || hasLocalReferences(activeDesign, selectedField)} onChange={() => manualNames.current.add(selectedField.id)} onBlur={event => {
       const value = event.target.value.trim()
       if (!/^[a-z][a-z0-9_]{1,62}$/.test(value)) { message.warning('请输入有效的 API Name'); event.target.value = selectedField.field; return }
       updateField({ ...selectedField, field: value })
@@ -809,10 +892,12 @@ export default function EntityCanvas() {
       })} /></Form.Item>}
     {['radio', 'checkbox', 'select'].includes(selectedField.type) && <Form.Item label="选项与默认值">
       <Space direction="vertical" style={{ width: '100%' }}>
-        {selectedOptions.map((option, index) => <div key={option.value} style={{ width: '100%', display: 'flex', gap: 2, alignItems: 'center' }}>
+        {selectedOptions.map((option, index) => <div key={option.value} style={{ width: '100%' }}>
+          <div style={{ display: 'flex', gap: 2, alignItems: 'center' }}>
           <Checkbox checked={defaultChoices.includes(option.value)} disabled={option.disabled} aria-label={'默认 ' + option.label} onChange={() => toggleDefaultChoice(option.value)} />
           <Input value={option.label} status={option.label.trim() ? undefined : 'error'} style={{ minWidth: 0 }} onChange={event =>
-            updateField({ ...selectedField, options_json: selectedOptions.map((item, i) => i === index ? { ...item, label: event.target.value } : item) })} />
+            updateField({ ...selectedField, options_json: selectedOptions.map((item, i) => i === index ? { ...item, label: event.target.value } : item) })}
+            onBlur={event => { if (!option.label_en) translateField(selectedField, event.target.value, 'option', option.value) }} />
           <Button size="small" aria-label={'上移选项 ' + option.label} disabled={index === 0} onClick={() => moveOption(index, -1)}>↑</Button>
           <Button size="small" aria-label={'下移选项 ' + option.label} disabled={index === selectedOptions.length - 1} onClick={() => moveOption(index, 1)}>↓</Button>
           <Button size="small" danger aria-label={option.disabled ? '启用选项' : selectedField.id > 0 ? '停用选项' : '删除选项'}
@@ -825,8 +910,16 @@ export default function EntityCanvas() {
                 props_json: { ...selectedField.props_json, default_value: multiChoice ? remainingDefaults : remainingDefaults[0] || '' },
               })
             }}>{option.disabled ? '+' : '×'}</Button>
+          </div>
+          <Input size="small" aria-label={'英文选项名 ' + option.label} value={option.label_en || ''} placeholder="英文选项名"
+            onChange={event => updateField({ ...selectedField, options_json: selectedOptions.map((item, i) => i === index ? { ...item, label_en: event.target.value } : item) })} />
+          <span style={{ fontSize: 11, color: '#64748b' }}>{option.value}</span>
         </div>)}
-        <Button block onClick={() => updateField({ ...selectedField, options_json: [...selectedOptions, { value: 'opt_' + crypto.randomUUID().replace(/-/g, ''), label: '新选项' }] })}>添加选项</Button>
+        <Button block onClick={() => {
+          const value = 'opt_' + crypto.randomUUID().replace(/-/g, '')
+          newOptionValues.current.add(value)
+          updateField({ ...selectedField, options_json: [...selectedOptions, { value, label: '新选项' }] })
+        }}>添加选项</Button>
         <Button block onClick={() => { setOptionText(''); setOptionPaste(true) }}>批量粘贴</Button>
       </Space>
     </Form.Item>}
@@ -941,8 +1034,10 @@ export default function EntityCanvas() {
     </Form.Item>}
     <Collapse ghost size="small" items={[
       { key: 'hint', label: '提示与说明', children: <>
-        <Form.Item label="占位提示"><Input value={selectedField.props_json?.placeholder ?? ''} onChange={event => fieldProps({ placeholder: event.target.value })} /></Form.Item>
-        <Form.Item label="帮助说明"><Input.TextArea value={selectedField.props_json?.help ?? ''} onChange={event => fieldProps({ help: event.target.value })} /></Form.Item>
+        <Form.Item label="占位提示"><Input value={selectedField.props_json?.placeholder ?? ''} onChange={event => fieldProps({ placeholder: event.target.value })} onBlur={event => { if (!translatedLabel(selectedField.labels_json, 'placeholder_en')) translateField(selectedField, event.target.value, 'placeholder') }} /></Form.Item>
+        <Form.Item label="英文占位提示"><Input value={translatedLabel(selectedField.labels_json, 'placeholder_en')} onChange={event => updateField({ ...selectedField, labels_json: { ...selectedField.labels_json, placeholder_en: event.target.value } })} /></Form.Item>
+        <Form.Item label="帮助说明"><Input.TextArea value={selectedField.props_json?.help ?? ''} onChange={event => fieldProps({ help: event.target.value })} onBlur={event => { if (!translatedLabel(selectedField.labels_json, 'help_en')) translateField(selectedField, event.target.value, 'help') }} /></Form.Item>
+        <Form.Item label="英文帮助说明"><Input.TextArea value={translatedLabel(selectedField.labels_json, 'help_en')} onChange={event => updateField({ ...selectedField, labels_json: { ...selectedField.labels_json, help_en: event.target.value } })} /></Form.Item>
       </> },
       ...(selectedField.type === 'input' || selectedField.type === 'textarea' ? [{ key: 'length', label: '字符长度限制', children: <Form.Item label="最多字符">
         <InputNumber min={1} max={selectedField.type === 'input' ? 255 : 10000} value={selectedField.validate_json?.max_length} onChange={value => fieldValidation({ max_length: value })} />
@@ -1097,8 +1192,8 @@ export default function EntityCanvas() {
         <Button type="text" aria-label="实体设置" onClick={() => setSettings(true)}>⚙</Button>
       </div>
       <Segmented value={tab} options={[{ value: 'form', label: '表单设计' }, { value: 'list', label: '列表设计' }, { value: 'permissions', label: '使用权限' }]} onChange={setTab} />
-      <Space><Button onClick={() => setPreview(true)}>预览</Button><Button loading={busy} disabled={!dirty || !canWrite} onClick={() => void save()}>保存</Button>
-        <Button type="primary" disabled={!canWrite || (!dirty && draft.base_version_id > 0 && draft.source === 'online')} loading={busy} onClick={() => void save(true)}>发布</Button></Space>
+      <Space><Button onClick={() => setPreview(true)}>预览</Button><Button loading={busy} disabled={!dirty || !canWrite || translation.pending > 0} onClick={() => void save()}>保存</Button>
+        <Button type="primary" disabled={!canWrite || translation.pending > 0 || (!dirty && draft.base_version_id > 0 && draft.source === 'online')} loading={busy} onClick={() => void save(true)}>发布</Button></Space>
     </header>
     {offline && <Alert showIcon type="warning" message="该实体已禁用。请在实体管理列表恢复线上版本后编辑。" />}
     {conflict && <Alert showIcon type="warning" message={'草稿已更新至修订 ' + conflict.revision + '，本次修改尚未覆盖服务端。'} action={<Space>
@@ -1131,7 +1226,7 @@ export default function EntityCanvas() {
       <aside className="ec-properties">{propertyPanel}</aside>
     </main> : tab === 'list' ? listPanel : permissionPanel}
     <footer className="ec-footer">
-      <span>{dirty ? '有未保存修改' : '已保存'} · 修订 {draft.revision}</span>
+      <span>{translation.pending ? '正在翻译…' : dirty ? '有未保存修改' : '已保存'} · 修订 {draft.revision}</span>
       <Space><Button type="link" onClick={() => setRulesOpen(true)}>联动规则</Button>
         {draft.base_version_id > 0 && (draft.source !== 'online' || dirty) && <Button type="link" danger disabled={!canWrite} onClick={() => modal.confirm({
           title: '放弃当前修订？', content: '本次设计修改将恢复为线上版本，已发布业务数据保留。',
@@ -1154,9 +1249,11 @@ export default function EntityCanvas() {
     </Modal>
     <Modal open={settings} title="实体设置" onCancel={() => setSettings(false)} footer={<Button onClick={() => setSettings(false)}>完成</Button>}>
       <Form layout="vertical" disabled={!canWrite}>
-        <Form.Item label="实体名称"><Input value={design.entity.name} onChange={event => change({ ...design, entity: { ...design.entity, name: event.target.value } })} /></Form.Item>
+        <Form.Item label="实体名称"><Input value={design.entity.name} onChange={event => change({ ...design, entity: { ...design.entity, name: event.target.value } })} onBlur={event => { if (!translatedLabel(design.entity.labels_json)) translateEntity(event.target.value, 'en') }} /></Form.Item>
+        <Form.Item label="英文名称"><Input value={translatedLabel(design.entity.labels_json)} onChange={event => change({ ...design, entity: { ...design.entity, labels_json: { ...design.entity.labels_json, en: event.target.value } } })} /></Form.Item>
         <Form.Item label="API Name"><Input value={design.entity.api_name} disabled={draft.base_version_id > 0} onChange={event => change({ ...design, entity: { ...design.entity, api_name: event.target.value } })} /></Form.Item>
-        <Form.Item label="描述"><Input.TextArea value={design.entity.remark} maxLength={255} onChange={event => change({ ...design, entity: { ...design.entity, remark: event.target.value } })} /></Form.Item>
+        <Form.Item label="描述"><Input.TextArea value={design.entity.remark} maxLength={255} onChange={event => change({ ...design, entity: { ...design.entity, remark: event.target.value } })} onBlur={event => { if (!translatedLabel(design.entity.labels_json, 'remark_en')) translateEntity(event.target.value, 'remark_en') }} /></Form.Item>
+        <Form.Item label="英文描述"><Input.TextArea value={translatedLabel(design.entity.labels_json, 'remark_en')} onChange={event => change({ ...design, entity: { ...design.entity, labels_json: { ...design.entity.labels_json, remark_en: event.target.value } } })} /></Form.Item>
       </Form>
     </Modal>
     <Modal open={preview} title="表单预览" width={device === 'desktop' ? 960 : 450} footer={null} destroyOnHidden onCancel={() => setPreview(false)}>
