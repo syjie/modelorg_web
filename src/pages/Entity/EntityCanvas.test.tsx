@@ -6,6 +6,7 @@ import { fetchAdminEntityDetail, fetchEntities } from '../../api/entity'
 import { openEntityDraft, saveEntityDraft, type EntityDraft } from '../../api/entityDraft'
 import { fetchRoles } from '../../api/system'
 import EntityCanvas from './EntityCanvas'
+import { ENTITY_COMPONENTS } from '../../components/fields/entityComponents'
 import * as designTranslation from '../../utils/designTranslation'
 
 vi.mock('../../api/entity', async (load) => ({
@@ -41,7 +42,19 @@ describe('三栏实体设计器', () => {
     render(<App><MemoryRouter initialEntries={['/admin/entities/42']}><Routes>
       <Route path="/admin/entities/:id" element={<EntityCanvas />} />
     </Routes></MemoryRouter></App>)
-    fireEvent.click(await screen.findByRole('button', { name: '单行文本' }))
+    await screen.findByRole('button', { name: '单行文本' })
+    // All categories remain visible, including those previously collapsed by default.
+    for (const component of ENTITY_COMPONENTS) {
+      expect(screen.getByRole('button', { name: component.label })).toBeTruthy()
+    }
+    fireEvent.click(screen.getByRole('heading', { name: '组织与业务' }))
+    expect(screen.getByRole('button', { name: '手写签名' })).toBeTruthy()
+    fireEvent.change(screen.getByPlaceholderText('搜索组件'), { target: { value: '关联记录' } })
+    expect(screen.queryByRole('button', { name: '单行文本' })).toBeNull()
+    expect(screen.getByRole('button', { name: '关联记录' })).toBeTruthy()
+    fireEvent.change(screen.getByPlaceholderText('搜索组件'), { target: { value: '' } })
+    expect(screen.getByRole('button', { name: '标签页' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '单行文本' }))
     expect(screen.getByDisplayValue('单行文本')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
     await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())

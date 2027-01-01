@@ -1103,16 +1103,23 @@ export default function EntityCanvas() {
 
   const groups = [...new Set(ENTITY_COMPONENTS.map(component => component.group))]
   const libraryPanel = <>
-    <Segmented block value={library} options={[{ value: 'components', label: '组件' }, { value: 'fields', label: '字段' }]}
+    <Segmented block size="small" value={library} options={[{ value: 'components', label: '组件' }, { value: 'fields', label: '字段' }]}
       onChange={value => { setLibrary(value === 'fields' ? 'fields' : 'components'); setSearch('') }} />
-    <Input.Search allowClear value={search} placeholder={library === 'components' ? '搜索组件' : '搜索字段'} onChange={event => setSearch(event.target.value)} style={{ margin: '12px 0' }} />
-    {library === 'components' ? <Collapse ghost size="small" defaultActiveKey={groups.slice(0, 4)} key={search ? "search" : "normal"} activeKey={search ? groups : undefined} items={groups.filter(group => !search || ENTITY_COMPONENTS.some(component => component.group === group && (component.label + component.key).toLowerCase().includes(search.toLowerCase()))).map(group => ({
-      key: group, label: group, children: <div className="ec-components">{ENTITY_COMPONENTS.filter(component => component.group === group && (!search || (component.label + component.key).toLowerCase().includes(search.toLowerCase()))).map(component =>
-        <Tooltip key={component.key} title={component.unavailable ? '签署存档服务待接入' : '拖入画布或点击添加'}>
-          <button type="button" disabled={!canWrite || component.unavailable} draggable={canWrite && !component.unavailable}
-            onDragStart={event => setDrag(event, { component: component.key })} onClick={() => clickComponent(component)}>{component.label}</button>
-        </Tooltip>)}</div>,
-    }))} /> : <Collapse ghost defaultActiveKey={['custom']} items={[
+    <Input.Search size="small" allowClear value={search} placeholder={library === 'components' ? '搜索组件' : '搜索字段'} onChange={event => setSearch(event.target.value)} style={{ margin: '8px 0' }} />
+    {library === 'components' ? <div className="ec-component-groups">
+      {groups.map(group => {
+        const components = ENTITY_COMPONENTS.filter(component => component.group === group && (!search || (component.label + component.key).toLowerCase().includes(search.toLowerCase())))
+        if (!components.length) return null
+        return <section key={group} className="ec-component-group">
+          <h3>{group}</h3>
+          <div className="ec-components">{components.map(component =>
+            <Tooltip key={component.key} title={component.unavailable ? '签署存档服务待接入' : '拖入画布或点击添加'}>
+              <button type="button" disabled={!canWrite || component.unavailable} draggable={canWrite && !component.unavailable}
+                onDragStart={event => setDrag(event, { component: component.key })} onClick={() => clickComponent(component)}>{component.label}</button>
+            </Tooltip>)}</div>
+        </section>
+      })}
+    </div> : <Collapse ghost defaultActiveKey={['custom']} items={[
       { key: 'custom', label: '自定义字段', children: design.fields.filter(field => !field.is_system && field.status === 1 && (field.label + field.field).toLowerCase().includes(search.toLowerCase())).map(field =>
         <button className="ec-field-list" type="button" key={field.id} draggable={canWrite} onDragStart={event => setDrag(event, { field: field.id })}
           onClick={() => insert({ field: field.id })}>{field.label} <span>{placed.has(field.field) ? '✓' : '+'}</span></button>) },

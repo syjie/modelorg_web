@@ -8,11 +8,13 @@
 .ec-library,.ec-properties { padding: 16px 12px; background: white; overflow: auto; min-width: 0; border-right: 1px solid #e1e7ef; }
 .ec-properties { border-left: 1px solid #e1e7ef; border-right: 0; }
 .ec-panel-title { font-weight: 600; padding: 4px 0 15px; }
-.ec-components { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.ec-components button, .ec-field-list { background: white; border: 1px solid #e1e7ef; border-radius: 5px; padding: 9px 4px; color: #344156; font-size: 12px; cursor: grab; }
+.ec-component-group { margin: 0 0 8px; }
+.ec-component-group h3 { margin: 0 0 4px; color: #536176; font-size: 12px; line-height: 16px; font-weight: 600; }
+.ec-components { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px; }
+.ec-components button, .ec-field-list { background: white; border: 1px solid #e1e7ef; border-radius: 5px; padding: 3px 4px; color: #344156; font-size: 11px; line-height: 16px; cursor: grab; }
 .ec-components button:hover, .ec-field-list:hover { color: #1677ff; border-color: #1677ff; background: #f4f8ff; }
 .ec-components button:disabled { cursor: default; opacity: .45; }
-.ec-field-list { display: flex; justify-content: space-between; width: 100%; margin-bottom: 6px; padding-inline: 8px; }
+.ec-field-list { display: flex; justify-content: space-between; width: 100%; margin-bottom: 4px; padding-inline: 8px; }
 .ec-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ec-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #fff; border-bottom: 1px solid #e1e7ef; padding: 10px; flex-wrap: wrap; }
 .ec-paper-scroll { background-color: #f0f3f7; background-image: radial-gradient(#d3dce7 1px,transparent 1px); background-size: 18px 18px; overflow: auto; flex: 1; padding: 20px 8px; }
