@@ -523,7 +523,7 @@ export default function EntityRecordsView({
       width: 140,
       align: 'right',
       render: (_, row) => (
-        <Space size={2}>
+        <Space size={2} onClick={(event) => event.stopPropagation()}>
           {canEdit && <Button
             size="small"
             type="link"

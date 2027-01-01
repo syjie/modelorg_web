@@ -1090,6 +1090,10 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     await screen.findByText('测试记录')
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^取\s*消$/ }))
+    expect(deleteRecord).not.toHaveBeenCalled()
+    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
     fireEvent.click(await screen.findByRole('button', { name: /^确\s*定$/ }))
     await waitFor(() => expect(deleteRecord).toHaveBeenCalledWith(1, 10))
 
