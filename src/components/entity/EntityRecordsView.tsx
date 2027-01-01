@@ -734,6 +734,7 @@ export default function EntityRecordsView({
         <MobileRecordCards
           rows={rows}
           fields={enabledFields}
+          titleField={detail.entity.title_field}
           layout={mobileLayout}
           onOpen={setSelectedRow}
         />
@@ -1688,42 +1689,51 @@ function RecordEditDrawer({
 function MobileRecordCards({
   rows,
   fields,
+  titleField,
   layout,
   onOpen,
 }: {
   rows: RecordRow[]
   fields: EntityFieldDTO[]
+  titleField: string
   layout?: EntityLayoutDTO | null
   onOpen: (row: RecordRow) => void
 }) {
   const entries = resolveFormEntries(fields, layout)
   const summaries = entries.filter((entry) => entry.layout?.summary)
-  const shown = (summaries.length > 0 ? summaries : entries).slice(0, 4)
+  const candidates = summaries.length > 0 ? summaries : entries
+  const customTitle = fields.find((field) => field.field === titleField && titleField !== 'title')
   if (rows.length === 0) return null
   return (
     <div className="entity-mobile-cards">
-      {rows.map((row) => (
-        <button
-          key={row.id}
-          type="button"
-          className="entity-mobile-card"
-          onClick={() => onOpen(row)}
-        >
-          <strong>{String(row.title || `#${row.id}`)}</strong>
-          <span>
-            {shown.map(({ field }) => (
-              <small key={field.id}>
-                {field.label}：
-                {isPendingFormula(field, row)
-                  ? <Tag color="orange">待计算</Tag>
-                  : field.type === 'lookup'
-                  ? String(row[`${field.field}_title`] || '受限')
-                  : String(row[field.field] ?? '—')}
-              </small>
-            ))}
-          </span>
-        </button>
-      ))}
+      {rows.map((row) => {
+        const primaryTitle = customTitle ? row[customTitle.field] : undefined
+        const hasPrimaryTitle = primaryTitle != null && String(primaryTitle).trim() !== ''
+        const title = hasPrimaryTitle ? primaryTitle : row.title
+        const shown = candidates.filter(({ field }) => !hasPrimaryTitle || field.field !== titleField).slice(0, 4)
+        return (
+          <button
+            key={row.id}
+            type="button"
+            className="entity-mobile-card"
+            onClick={() => onOpen(row)}
+          >
+            <strong>{String(title || `#${row.id}`)}</strong>
+            <span>
+              {shown.map(({ field }) => (
+                <small key={field.id}>
+                  {field.label}：
+                  {isPendingFormula(field, row)
+                    ? <Tag color="orange">待计算</Tag>
+                    : field.type === 'lookup'
+                    ? String(row[`${field.field}_title`] || '受限')
+                    : String(row[field.field] ?? '—')}
+                </small>
+              ))}
+            </span>
+          </button>
+        )
+      })}
     </div>
   )
 }

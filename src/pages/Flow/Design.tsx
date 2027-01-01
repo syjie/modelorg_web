@@ -896,7 +896,8 @@ export default function FlowDesign() {
     setActiveStep(step)
   }
 
-  const buildDesignPayload = (): SaveFlowDesignPayload => {
+  const buildDesignPayload = (snapshot: DesignUndoSnapshot = designSnapshotRef.current): SaveFlowDesignPayload => {
+    const { formJson, fillJson, nodes, name, icon, description, groupId, flowType, bgColor } = snapshot
     const normalizedForm = formForDesignSave(formJson)
     const normalizedFill = normalizeFillConfig(fillJson)
     return {
@@ -1293,8 +1294,10 @@ export default function FlowDesign() {
         })
         return
       }
-      const snapshot = JSON.stringify(designSnapshotRef.current)
-      const check = await validateFlowDesign(flowId, buildDesignPayload())
+      const savedSnapshot = savedDesignBaselineRef.current
+      if (!savedSnapshot) return
+      const snapshot = JSON.stringify(savedSnapshot)
+      const check = await validateFlowDesign(flowId, buildDesignPayload(savedSnapshot))
       if (snapshot !== JSON.stringify(designSnapshotRef.current)) {
         message.warning('设计已修改，请重新检查')
         return
