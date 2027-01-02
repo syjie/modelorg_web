@@ -2567,6 +2567,9 @@ export const getConditionFieldOptions = (formJson: ProcessFormJson) => {
 export const getOperatorsForFieldType = (fieldType: string | undefined): FlowConditionOperator[] => {
   switch (fieldType) {
     case 'number':
+    case 'calculate':
+    case 'stat':
+    case 'rate':
     case 'date':
     case 'datetime':
       return ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'empty', 'not_empty']

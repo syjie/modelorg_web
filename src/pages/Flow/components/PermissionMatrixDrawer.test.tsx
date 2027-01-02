@@ -105,6 +105,21 @@ it('整列与整行选择分别覆盖全部节点和单个字段', () => {
   )).toBe(true)
 })
 
+it('旧审批节点显示实际可编辑，首次设只读能启用显式权限，未列字段默认只读', () => {
+  const change = vi.fn<(next: FlowGraphNode[]) => void>()
+  const { rerender } = render(<PermissionMatrixDrawer open nodes={matrixNodes}
+    formJson={groupedForm} onClose={vi.fn()} onNodesChange={change} />)
+  expect(change).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '金额 · 复核 · 可编辑' }))
+  fireEvent.click(screen.getByText('设为只读'))
+  const changed = change.mock.calls[0][0]
+  expect(changed[1].nodeProperty.fieldPrems).toEqual([{ fieldId: 'amount', fieldName: '金额', perm: 'R' }])
+  expect(changed[0]).toEqual(matrixNodes[0])
+  rerender(<PermissionMatrixDrawer open nodes={changed}
+    formJson={groupedForm} onClose={vi.fn()} onNodesChange={change} />)
+  expect(screen.getByRole('button', { name: '事由 · 复核 · 只读' })).toBeTruthy()
+})
+
 it('部分发起权限未列出的字段只读，首次修改旧节点保留其他字段的编辑权限', () => {
   const change = vi.fn<(next: FlowGraphNode[]) => void>()
   const node: FlowGraphNode = {

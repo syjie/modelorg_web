@@ -60,7 +60,7 @@ const nodePermissionMap = (
   const defaultPerm = defaultPermission(node)
   const permissions = explicit
     ? normalizeFieldPermissions(node.nodeProperty.fieldPrems, defaultPerm)
-    : reconcileFieldPermissions(descriptors, node.nodeProperty.fieldPrems, defaultPerm)
+    : reconcileFieldPermissions(descriptors, node.nodeProperty.fieldPrems, 'E')
   return new Map(permissions.map((item) => [item.fieldId, item.perm]))
 }
 
@@ -226,7 +226,7 @@ export default function PermissionMatrixDrawer({
   )
 
   const effectivePermission = (node: FlowGraphNode, field: string) => {
-    const value = displayMaps.get(node.nodeId)?.get(field) || (explicitByNode.get(node.nodeId) ? 'R' : defaultPermission(node))
+    const value = displayMaps.get(node.nodeId)?.get(field) || (explicitByNode.get(node.nodeId) ? 'R' : 'E')
     return value === 'E' && computedFields?.has(field) ? 'R' : value
   }
 
@@ -285,7 +285,7 @@ export default function PermissionMatrixDrawer({
         const defaultPerm = defaultPermission(node)
         const existing = node.type !== 'start' || explicitByNode.get(node.nodeId)
           ? normalizeFieldPermissions(node.nodeProperty.fieldPrems, defaultPerm)
-          : reconcileFieldPermissions(descriptors, node.nodeProperty.fieldPrems, defaultPerm).map((item) =>
+          : reconcileFieldPermissions(descriptors, node.nodeProperty.fieldPrems, 'E').map((item) =>
             computedFields?.has(item.fieldId) ? { ...item, perm: 'R' as const } : item,
           )
         const byField = new Map(existing.map((item) => [item.fieldId, item]))
@@ -324,7 +324,7 @@ export default function PermissionMatrixDrawer({
         skipped.add(key)
         continue
       }
-      if (permission === effectivePermission(node, field)) continue
+      if (permission === effectivePermission(node, field) && explicitByNode.get(node.nodeId)) continue
       const nodePatch = patches.get(nodeId) || new Map<string, PermissionValue>()
       nodePatch.set(field, permission)
       patches.set(nodeId, nodePatch)
@@ -417,7 +417,7 @@ export default function PermissionMatrixDrawer({
             />
             <span>{node.nodeName}</span>
             {!explicitByNode.get(node.nodeId) && (
-              <Tooltip title="该节点尚未保存显式权限；当前显示按旧口径解析，修改后才固化所选格。">
+              <Tooltip title="该节点尚未启用显式权限，运行时沿用旧配置。首次设置审批节点权限后，未列出的字段默认只读。">
                 <Tag>沿用旧配置</Tag>
               </Tooltip>
             )}
@@ -487,8 +487,8 @@ export default function PermissionMatrixDrawer({
       <Alert
         type="info"
         showIcon
-        message="选择单格、整行、整列或拖拽矩形后批量应用；只修改所选格，不覆盖节点其他属性。"
-        description="显示为“沿用旧配置”的节点打开时不会写回默认值。双击单元格可按可编辑 → 只读 → 隐藏切换。"
+        message="选择单格、整行、整列或拖拽矩形后批量应用；不覆盖节点其他属性。"
+        description="沿用旧配置时普通字段可编辑；首次设置审批节点权限后，未明确设置的字段默认只读。仅查看不写入权限；双击可切换状态。"
         style={{ marginBottom: 12 }}
       />
       <div className="permission-matrix-toolbar">

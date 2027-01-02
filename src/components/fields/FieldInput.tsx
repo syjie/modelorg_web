@@ -30,7 +30,7 @@ import { runtimeFieldType } from './types'
 import { useFieldOptionsState } from './useOptions'
 import { serialPreview } from '../../utils/serialPreview'
 import { managedTemporal, temporalDate, temporalDisplayFormat, temporalBound, temporalDuration } from '../../utils/temporalComponent'
-import { shiftDecimalText, formatChineseCurrency } from '../../utils/decimal'
+import { shiftDecimalText, formatChineseCurrency, compareDecimalText } from '../../utils/decimal'
 
 export interface FieldInputProps {
   field: EntityFieldDTO
@@ -105,8 +105,13 @@ export default function FieldInput({
   const valueText = percentage ? shiftDecimalText(value, 2) : toDecimalText(value)
   const rawScale = Number(percentage ? props.display_scale ?? 2 : props.scale)
   const inferPrecision = valueText?.match(/\.(\d+)$/)?.[1].length
-  const decimalPrecision =
-    Number.isInteger(rawScale) && rawScale >= 0 ? rawScale : inferPrecision
+  // 未指定 scale 的可编辑数字不能根据当前输入值锁定精度，
+  // 否则输入小数时可能丢失后续位数；明确配置的 scale 仍生效。
+  const flexiblePrecision = !(Number.isInteger(rawScale) && rawScale >= 0) &&
+    fieldType === 'number' && !disabled
+  const decimalPrecision = Number.isInteger(rawScale) && rawScale >= 0
+    ? rawScale
+    : flexiblePrecision ? undefined : inferPrecision
 
   if (field.type === 'signature') return <SignatureFieldInput value={value} onChange={onChange} disabled={disabled}
     allowStored={props.allow_stored_signature !== false} previewOnly={previewOnly} instanceId={instanceId} />
@@ -220,7 +225,12 @@ export default function FieldInput({
           onChange={(next) => onChange?.(percentage ? shiftDecimalText(next, -2) : next ?? undefined)}
           prefix={props.numeric_format === 'currency' ? String(props.currency || 'CNY') : undefined}
           suffix={percentage ? '%' : typeof props.unit === 'string' ? props.unit : undefined}
-          formatter={props.thousands ? (raw) => String(raw ?? '').replace(/\B(?=(\d{3})+(?!\d))(?=[^.]*($|\.))/g, ',') : undefined}
+          formatter={props.thousands || flexiblePrecision ? (raw, info) => {
+            // 未设置精度时只保留等值回显中的末尾零，不限制用户新输入的小数位。
+            const displayed = flexiblePrecision && !info.userTyping && valueText !== undefined &&
+              compareDecimalText(raw, valueText) === 0 ? valueText : String(raw ?? '')
+            return props.thousands ? displayed.replace(/\B(?=(\d{3})+(?!\d))(?=[^.]*($|\.))/g, ',') : displayed
+          } : undefined}
           parser={props.thousands ? (raw) => (raw || '').replace(/,/g, '') : undefined}
           disabled={disabled || fieldType === 'stat' || fieldType === 'calculate'}
           style={{ width: '100%' }}

@@ -65,7 +65,9 @@ import { normalizeDefaultSource, normalizeTextFormat } from '../../utils/fieldCo
 import { FLOW_DEFINITION_STATUS_META } from '../../utils/flowStatus'
 import {
   createFormRule,
+  getFormFieldDescriptors,
   inspectFormJson,
+  isRecord,
   normalizeFormJson,
   resolveRuleFieldType,
   setRuleDefaultValueSource,
@@ -447,10 +449,22 @@ export default function FlowDesign() {
   const [draftConflict, setDraftConflict] = useState(false)
   const [release, setRelease] = useState<{ plan: FlowReleasePlan; requestId: string }>()
   const draftSaving = useRef(false)
-  const computedFields = useMemo(() => new Set((detail?.fields ?? [])
-    .filter((field) => field.formula_json?.expression || field.formula_json?.redacted)
-    .map((field) => field.field)), [detail?.fields])
   const [formJson, setFormJson] = useState<ProcessFormJson>(() => normalizeFormJson(null))
+  const computedFields = useMemo(() => {
+    const result = new Set((detail?.fields ?? [])
+      .filter((field) => field.formula_json?.expression || field.formula_json?.redacted)
+      .map((field) => field.field))
+    for (const field of getFormFieldDescriptors(formJson)) {
+      if (field.type === 'calculate' || field.type === 'stat') result.add(field.field)
+    }
+    if (Array.isArray(formJson.designer?.formulas)) {
+      for (const config of formJson.designer.formulas) {
+        if (isRecord(config) && typeof config.target === 'string' && config.target &&
+            (config.expression || config.redacted)) result.add(config.target)
+      }
+    }
+    return result
+  }, [detail?.fields, formJson])
   const [fillJson, setFillJson] = useState<FillConfig>(() => defaultFillConfig())
   const [nodes, setNodes] = useState<FlowGraphNode[]>([])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)

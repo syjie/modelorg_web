@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App as AntdApp, Button, ConfigProvider, Form } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
@@ -73,6 +73,26 @@ describe('字段运行态控件', () => {
       />,
     ))
     expect(screen.getByText('请阅读须知')).toBeTruthy()
+  })
+
+  it('未显式配置小数位的数字字段从整数继续输入小数时保留两位精度', () => {
+    const field = makeField({ type: 'number', label: '单价' })
+    const onChange = vi.fn()
+    function Controlled() {
+      const [value, setValue] = useState<unknown>('2500.0')
+      return <FieldInput field={field} value={value} onChange={(next) => {
+        onChange(next)
+        setValue(next)
+      }} />
+    }
+    render(wrap(<Controlled />))
+    const input = screen.getByRole('spinbutton')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '2500.0' } })
+    fireEvent.change(input, { target: { value: '2500.01' } })
+    fireEvent.blur(input)
+    expect(onChange).toHaveBeenLastCalledWith('2500.01')
+    expect((input as HTMLInputElement).value).toBe('2500.01')
   })
 
   it('数值范围校验不经过 Number，超出精确最大值的值会被拦截', async () => {

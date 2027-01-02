@@ -12,6 +12,7 @@ import {
   deleteFlowEdge,
   deleteFlowNode,
   getAvailableNextTargets,
+  getOperatorsForFieldType,
   getFlowEdges,
   getFlowFieldReferences,
   getFlowNodeSize,
@@ -51,6 +52,13 @@ const makeNode = (
   nodeTo,
   nodeProperty: type === 'condition' ? { groupConditions: [], defaultTransitionNodeId: '' } : {},
   extra: {},
+})
+
+describe('数值型条件运算符', () => {
+  it.each(['calculate', 'stat', 'rate'])('%s 可使用数值比较', (type) => {
+    expect(getOperatorsForFieldType(type)).toEqual(getOperatorsForFieldType('number'))
+    expect(getOperatorsForFieldType(type)).toContain('gt')
+  })
 })
 
 describe('流程节点抄送条件字段引用', () => {

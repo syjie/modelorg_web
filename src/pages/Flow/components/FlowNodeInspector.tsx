@@ -1802,7 +1802,7 @@ function ConditionValueEditor({
     )
   }
 
-  if (fieldType === 'number' && !multiple) {
+  if (['number', 'calculate', 'stat', 'rate'].includes(fieldType) && !multiple) {
     return (
       <InputNumber<string>
         stringMode

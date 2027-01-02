@@ -31,6 +31,14 @@ const rules: DesignRule[] = [
 afterEach(cleanup)
 
 describe('RuleDesigner', () => {
+  it.each(['form', 'entity'] as const)('新增 %s 动作默认显示是且实际保存 true', (mode) => {
+    const onChange = vi.fn()
+    render(<RuleDesigner mode={mode} fields={fields} rules={[{ ...rules[0], then: [], else: [] }]} onChange={onChange} />)
+    fireEvent.click(screen.getAllByRole('button', { name: '添加动作' })[0])
+    const changed = onChange.mock.calls[onChange.mock.calls.length - 1]?.[0] as DesignRule[]
+    expect(changed[0].then[0]).toEqual({ target: 'amount', action: mode === 'form' ? 'visible' : 'required', value: true })
+  })
+
   it('支持按名称或引用字段搜索规则', () => {
     render(<RuleDesigner mode="form" fields={fields} rules={rules} onChange={vi.fn()} />)
     const search = screen.getByLabelText('搜索规则')

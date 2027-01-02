@@ -556,12 +556,13 @@ function ActionEditor({
       ))}
       <Button
         size="small"
-        onClick={() =>
+        onClick={() => {
+          const action = options[0]?.value || 'required'
           onChange([
             ...value,
-            { target: fields[0]?.value || '', action: options[0]?.value || 'required' },
+            { target: fields[0]?.value || '', action, value: defaultValueForAction(action) },
           ])
-        }
+        }}
       >
         添加动作
       </Button>
@@ -613,7 +614,8 @@ function ActionValueEditor({
       <Select
         size="small"
         style={{ width: 105 }}
-        value={action.value === false ? 'false' : 'true'}
+        value={action.value == null ? undefined : action.value === false ? 'false' : 'true'}
+        placeholder="请选择"
         options={[
           { value: 'true', label: '是' },
           { value: 'false', label: '否' },
