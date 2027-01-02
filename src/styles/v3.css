@@ -8336,6 +8336,21 @@ button.st-step:hover {
   border-radius: 0 0 6px 6px !important;
 }
 
+.entity-records-view .ant-table-cell,
+.entity-mobile-card {
+  user-select: text;
+}
+
+.entity-records-view .entity-detail-entry-cell {
+  cursor: pointer;
+  color: var(--c-primary);
+}
+
+.entity-records-view .entity-detail-entry-cell:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: -2px;
+}
+
 .entity-mobile-cards {
   display: none;
 }

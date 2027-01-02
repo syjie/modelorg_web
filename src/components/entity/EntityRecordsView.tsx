@@ -1,6 +1,6 @@
 import LookupLiveReference, { LookupReferenceDisplay, referenceValue } from '../fields/LookupLiveReference'
 import useLookupProtection from '../../hooks/useLookupProtection'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import {
   Alert,
   App,
@@ -124,6 +124,27 @@ function enabledFieldsOf(fields: EntityFieldDTO[]): EntityFieldDTO[] {
     .filter((field) => field.status === 1)
     .slice()
     .sort((left, right) => left.sort - right.sort)
+}
+
+// Opt-in detail entry preserves native field actions and text selection.
+function detailEntryProps(open: () => void) {
+  return {
+    className: 'entity-detail-entry-cell',
+    tabIndex: 0,
+    title: '点击查看详情，拖选文字可复制',
+    onClick: (event: MouseEvent<HTMLElement>) => {
+      if (event.target instanceof Element && event.target.closest('a, button, input, select, textarea, [role="button"], .v-link')) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(event.currentTarget)) return
+      open()
+    },
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+      if (event.target === event.currentTarget && event.key === 'Enter') {
+        event.preventDefault()
+        open()
+      }
+    },
+  }
 }
 
 function resolveTableEntries(
@@ -483,6 +504,7 @@ export default function EntityRecordsView({
       width: layout?.columnWidth || COLUMN_WIDTH[width],
       fixed: layout?.fixed,
       ellipsis: isTitle,
+      onCell: layout?.openDetail === true ? (row: RecordRow) => detailEntryProps(() => setSelectedRow(row)) : undefined,
       render: (_: unknown, row: RecordRow) =>
         isPendingFormula(field, row) ? (
           <Tag color="orange">待计算</Tag>
@@ -568,10 +590,6 @@ export default function EntityRecordsView({
       dataSource={dataSource}
       columns={columns}
       scroll={{ x: 'max-content' }}
-      onRow={(row) => ({
-        style: { cursor: 'pointer' },
-        onClick: () => setSelectedRow(row),
-      })}
       pagination={
         paginated
           ? {
@@ -727,6 +745,7 @@ export default function EntityRecordsView({
           fields={enabledFields}
           titleField={detail.entity.title_field}
           layout={mobileLayout}
+          listLayout={listLayout}
           onOpen={setSelectedRow}
         />
       )}
@@ -1682,18 +1701,21 @@ function MobileRecordCards({
   fields,
   titleField,
   layout,
+  listLayout,
   onOpen,
 }: {
   rows: RecordRow[]
   fields: EntityFieldDTO[]
   titleField: string
   layout?: EntityLayoutDTO | null
+  listLayout?: EntityLayoutDTO | null
   onOpen: (row: RecordRow) => void
 }) {
   const entries = resolveFormEntries(fields, layout)
   const summaries = entries.filter((entry) => entry.layout?.summary)
   const candidates = summaries.length > 0 ? summaries : entries
   const customTitle = fields.find((field) => field.field === titleField && titleField !== 'title')
+  const detailFields = new Set((configuredLayoutFields(listLayout) || []).filter(item => item.visible && item.openDetail === true).map(item => item.field))
   if (rows.length === 0) return null
   return (
     <div className="entity-mobile-cards">
@@ -1703,16 +1725,11 @@ function MobileRecordCards({
         const title = hasPrimaryTitle ? primaryTitle : row.title
         const shown = candidates.filter(({ field }) => !hasPrimaryTitle || field.field !== titleField).slice(0, 4)
         return (
-          <button
-            key={row.id}
-            type="button"
-            className="entity-mobile-card"
-            onClick={() => onOpen(row)}
-          >
-            <strong>{String(title || `#${row.id}`)}</strong>
+          <div key={row.id} className="entity-mobile-card">
+            <strong {...(detailFields.has(hasPrimaryTitle ? titleField : 'title') ? { ...detailEntryProps(() => onOpen(row)), role: 'link' } : {})}>{String(title || `#${row.id}`)}</strong>
             <span>
               {shown.map(({ field }) => (
-                <small key={field.id}>
+                <small key={field.id} {...(detailFields.has(field.field) ? { ...detailEntryProps(() => onOpen(row)), role: 'link' } : {})}>
                   {field.label}：
                   {isPendingFormula(field, row)
                     ? <Tag color="orange">待计算</Tag>
@@ -1722,7 +1739,8 @@ function MobileRecordCards({
                 </small>
               ))}
             </span>
-          </button>
+            <Button type="link" size="small" style={{ alignSelf: 'flex-start', padding: 0 }} onClick={() => onOpen(row)}>详情</Button>
+          </div>
         )
       })}
     </div>

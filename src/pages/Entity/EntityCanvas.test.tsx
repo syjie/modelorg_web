@@ -66,6 +66,42 @@ describe('三栏实体设计器', () => {
     expect(stored.design_json.entity.title_field).toBe(stored.design_json.fields[0].field)
     expect(stored.design_json.layouts[0].schema_json.form_layout.nodes[0].field).toBe(stored.design_json.fields[0].field)
   })
+  it('列表设计按字段配置点击打开详情并完整保存草稿', async () => {
+    const field = (id: number, code: string, label: string): EntityFieldDTO => ({
+      id, entity_id: 42, field: code, type: 'input', label, default_source: '',
+      sort: id, status: 1, is_system: false,
+    })
+    const config = {
+      ...draft,
+      design_json: { ...draft.design_json, fields: [field(1, 'project_name', '项目名称'), field(2, 'project_no', '项目编号')] },
+    }
+    vi.mocked(fetchAdminEntityDetail).mockResolvedValue(config.design_json)
+    vi.mocked(openEntityDraft).mockResolvedValue(config)
+    vi.mocked(fetchRoles).mockResolvedValue({ list: [] })
+    vi.mocked(fetchEntities).mockResolvedValue({ list: [], total: 0 })
+    vi.mocked(saveEntityDraft).mockImplementation(async current => ({ ...current, revision: current.revision + 1 }))
+    render(<App><MemoryRouter initialEntries={['/admin/entities/42']}><Routes>
+      <Route path="/admin/entities/:id" element={<EntityCanvas />} />
+    </Routes></MemoryRouter></App>)
+    fireEvent.click(await screen.findByText('列表设计'))
+    const project = await screen.findByRole('checkbox', { name: '项目名称点击打开详情' })
+    const code = screen.getByRole('checkbox', { name: '项目编号点击打开详情' })
+    expect(project).toHaveProperty('checked', false)
+    expect(code).toHaveProperty('checked', false)
+    fireEvent.click(project)
+    expect(project).toHaveProperty('checked', true)
+    expect(code).toHaveProperty('checked', false)
+    fireEvent.click(code)
+    fireEvent.click(project)
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(saveEntityDraft).toHaveBeenCalled())
+    const stored = vi.mocked(saveEntityDraft).mock.calls[0][0].design_json.layouts.find(layout => layout.layout_type === 'list')
+    expect(stored?.schema_json.fields).toEqual([
+      expect.objectContaining({ field: 'title', visible: true }),
+      expect.objectContaining({ field: 'project_name', visible: true, openDetail: false }),
+      expect.objectContaining({ field: 'project_no', visible: true, openDetail: true }),
+    ])
+  })
   it('远程翻译字段名称时同步保留布局与标题引用', async () => {
     vi.mocked(fetchAdminEntityDetail).mockResolvedValue(draft.design_json)
     vi.mocked(openEntityDraft).mockResolvedValue(draft)

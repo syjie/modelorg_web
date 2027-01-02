@@ -1028,6 +1028,7 @@ export default function EntityDesign() {
                   if (item.columnWidth) next.columnWidth = item.columnWidth
                   if (item.fixed) next.fixed = item.fixed
                   if (item.defaultSort) next.defaultSort = item.defaultSort
+                  if (item.openDetail !== undefined) next.openDetail = item.openDetail
                 }
                 if (target === 'mobile' && item.width !== 'full') skipped.push(`${item.field}.width`)
                 if (target !== 'new' && item.placeholder) skipped.push(`${item.field}.placeholder`)
@@ -1036,6 +1037,7 @@ export default function EntityDesign() {
                 if (target !== 'list' && item.columnWidth) skipped.push(`${item.field}.columnWidth`)
                 if (target !== 'list' && item.fixed) skipped.push(`${item.field}.fixed`)
                 if (target !== 'list' && item.defaultSort) skipped.push(`${item.field}.defaultSort`)
+                if (target !== 'list' && item.openDetail === true) skipped.push(`${item.field}.openDetail`)
                 return next
               })
               const supportsExtended = false
@@ -2600,6 +2602,12 @@ function LayoutDesigner({
       )}
       {layoutType === 'list' && (
         <>
+          <div className="f-switch-line" style={{ paddingTop: 10 }}>
+            <span>点击打开详情</span>
+            <Switch aria-label="点击打开详情" size="small" checked={selectedLayoutField.openDetail === true}
+              onChange={(checked) => updateField(selectedLayoutField.field, { openDetail: checked })} />
+          </div>
+          <p className="v-meta">未开启时仅展示字段，可直接复制。</p>
           <label className="v-meta" style={{ display: 'block', margin: '10px 0 4px' }}>
             列宽
           </label>

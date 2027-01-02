@@ -1088,7 +1088,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     expect(calls[0]?.[4]).toBe(calls[1]?.[4])
   })
 
-  it('支持关键字搜索，点击字段仅打开详情，记录编辑通过独立入口', async () => {
+  it('支持关键字搜索，普通字段点击不打开详情，记录编辑通过独立入口', async () => {
     renderPage()
     await screen.findByText('测试记录')
 
@@ -1104,6 +1104,8 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     )
 
     fireEvent.click(screen.getByText('测试记录'))
+    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
     expect(await screen.findByText('记录详情：测试记录')).toBeTruthy()
     expect(screen.queryByDisplayValue('测试记录')).toBeNull()
     expect(screen.queryByRole('button', { name: '保存编辑' })).toBeNull()
@@ -1154,11 +1156,59 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     renderPage()
     await screen.findByText('测试记录')
     fireEvent.click(screen.getByText(value))
-    expect(await screen.findByText('记录详情：测试记录')).toBeTruthy()
+    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
     expect(screen.queryByRole('button', { name: '保存编辑' })).toBeNull()
     expect(screen.queryByRole('button', { name: '取消编辑' })).toBeNull()
     expect(screen.queryByDisplayValue(value)).toBeNull()
     expect(updateRecord).not.toHaveBeenCalled()
+  })
+
+  it('仅管理端配置的列表字段可打开详情，拖选文字复制时不打开', async () => {
+    vi.mocked(fetchEntityLayout).mockImplementation((_id, type) => Promise.resolve(type === 'list' ? {
+      ...LIST_LAYOUT,
+      schema_json: { fields: (LIST_LAYOUT.schema_json?.fields || []).map(item => ({
+        ...item, openDetail: item.field === 'name' || item.field === 'amount',
+      })) },
+    } : NEW_LAYOUT))
+    renderPage()
+    const name = await screen.findByText('名称A')
+    const cell = name.closest('td')
+    if (!cell) throw new Error('缺少名称单元格')
+    expect(cell).toHaveProperty('tabIndex', 0)
+    const selection = window.getSelection()
+    if (!selection) throw new Error('缺少文字选择')
+    const range = document.createRange()
+    range.selectNodeContents(name)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    try {
+      fireEvent.click(name)
+      expect(screen.queryByText('记录详情：测试记录')).toBeNull()
+      expect(selection.toString()).toBe('名称A')
+    } finally {
+      selection.removeAllRanges()
+    }
+    fireEvent.click(screen.getByText('测试记录'))
+    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
+    fireEvent.click(name)
+    expect(await screen.findByText('记录详情：测试记录')).toBeTruthy()
+  })
+
+  it('配置详情字段可通过键盘打开，未配置字段不会触发', async () => {
+    vi.mocked(fetchEntityLayout).mockImplementation((_id, type) => Promise.resolve(type === 'list' ? {
+      ...LIST_LAYOUT,
+      schema_json: { fields: (LIST_LAYOUT.schema_json?.fields || []).map(item => ({
+        ...item, openDetail: item.field === 'amount',
+      })) },
+    } : NEW_LAYOUT))
+    renderPage()
+    await screen.findByText('测试记录')
+    fireEvent.click(screen.getByText('名称A'))
+    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
+    const cell = screen.getByText('100').closest('td')
+    if (!cell) throw new Error('缺少金额单元格')
+    fireEvent.keyDown(cell, { key: 'Enter' })
+    expect(await screen.findByText('记录详情：测试记录')).toBeTruthy()
   })
 
   it('支持删除记录、导出当前筛选数据与导入文件', async () => {

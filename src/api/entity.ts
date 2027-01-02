@@ -308,6 +308,8 @@ export interface LayoutFieldDTO {
   columnWidth?: number
   fixed?: 'left' | 'right'
   defaultSort?: 'asc' | 'desc'
+  /** 列表字段是否允许点击打开记录详情；未配置时仅展示。 */
+  openDetail?: boolean
 }
 
 export interface EntityLayoutDTO {

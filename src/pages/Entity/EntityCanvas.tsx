@@ -1344,7 +1344,7 @@ export default function EntityCanvas() {
 
   const listLayout = entityLayout(design, 'list')
   const activeFields = design.fields.filter(field => field.status === 1)
-  const listFields: LayoutFieldDTO[] = listLayout?.schema_json?.fields || activeFields.map(field => ({ field: field.field, visible: true, width: 'full' as const }))
+  const listFields: LayoutFieldDTO[] = listLayout?.schema_json?.fields || [{ field: 'title', visible: true, width: 'full' }, ...activeFields.filter(field => field.field !== 'title').map(field => ({ field: field.field, visible: true, width: 'full' as const }))]
   const changeList = (fields: LayoutFieldDTO[], settings: Record<string, unknown> = {}) => {
     const layout = { id: 0, entity_id: design.entity.id, layout_type: 'list', name: '默认列表布局', is_default: true, ...listLayout,
       schema_json: { ...listLayout?.schema_json, ...settings, fields } }
@@ -1360,8 +1360,13 @@ export default function EntityCanvas() {
         options={[{ value: 'title', label: '标题' }, ...activeFields.filter(field => ['input', 'textarea', 'richtext', 'serial', 'select', 'radio'].includes(field.type)).map(field => ({ value: field.field, label: field.label }))]}
         onChange={search_fields => changeList(listFields, { search_fields })} /></Form.Item>
     </Form>
-    <Table size="small" style={{ marginTop: 20 }} rowKey="field" pagination={false} dataSource={listFields.filter(item => item.visible !== false)} columns={[
-      { title: '列', render: (_, item) => activeFields.find(field => field.field === item.field)?.label || item.field },
+    <p className="v-meta" style={{ margin: '12px 0 4px' }}>仅勾选「点击打开详情」的字段可以点击进入记录详情，其他字段可直接选择、复制；不勾选任何字段也可使用列表的「详情」按钮。</p>
+    <Table size="small" style={{ marginTop: 12 }} rowKey="field" pagination={false} dataSource={listFields.filter(item => item.visible !== false)} columns={[
+      { title: '列', render: (_, item) => activeFields.find(field => field.field === item.field)?.label || (item.field === 'title' ? '系统标题' : item.field) },
+      { title: '点击打开详情', render: (_, item) => <Checkbox
+        aria-label={`${activeFields.find(field => field.field === item.field)?.label || (item.field === 'title' ? '系统标题' : item.field)}点击打开详情`}
+        checked={item.openDetail === true} disabled={!canWrite}
+        onChange={event => changeList(listFields.map(old => old.field === item.field ? { ...old, openDetail: event.target.checked } : old))} /> },
       { title: '宽度', render: (_, item) => <InputNumber min={80} max={800} value={item.columnWidth} disabled={!canWrite}
         onChange={columnWidth => changeList(listFields.map(old => old.field === item.field ? { ...old, columnWidth: columnWidth ?? undefined } : old))} /> },
       { title: '顺序', render: (_, item) => <Space size={2}>{[-1, 1].map(delta => <Button key={delta} size="small" disabled={!canWrite || listFields.indexOf(item) + delta < 0 || listFields.indexOf(item) + delta >= listFields.length}
