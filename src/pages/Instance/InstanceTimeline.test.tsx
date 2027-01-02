@@ -115,6 +115,56 @@ describe('驳回重提后的流程进度', () => {
     expect(screen.getByText('第 2 轮（本轮）')).toBeTruthy()
   })
 
+  it('办结时未派发当前轮审批任务的节点显示已跳过，历史驳回仍保留', () => {
+    const historical: FlowTaskDTO = {
+      id: 9, instance_id: instance.id, node_key: 'review', node_name: '复核',
+      assignee_uid: 1, status: 3, comment: '历史驳回意见', urged_count: 0,
+      is_current: false, create_time: instance.create_time, update_time: instance.update_time, round: 1,
+    }
+    render(<InstanceProgress
+      instance={{ ...instance, status: 2, version: 2, current_node_key: 'end' }}
+      nodes={[node('review', '复核', 'approval', 1), node('end', '结束', 'end', 2)]}
+      tasks={[historical]}
+    />)
+    const item = screen.getByText('复核').closest('.flow-progress-item')
+    expect(item?.className).toContain('is-skipped')
+    expect(item?.querySelector('.flow-progress-state')?.textContent).toBe('已跳过')
+    expect(screen.getByText('历史驳回意见')).toBeTruthy()
+  })
+
+  it('审批进行中依实际条件判断日志显示已完成，未到达的审批保持待处理', () => {
+    const log: FlowLogDTO = {
+      id: 10, instance_id: instance.id, node_key: 'condition',
+      uid: 1, action: 'condition', content: '条件判断完成', create_time: instance.create_time,
+    }
+    render(<InstanceProgress
+      instance={{ ...instance, current_node_key: 'review' }}
+      nodes={[node('condition', '金额判断', 'condition', 1), node('review', '复核', 'approval', 2),
+        node('other', '其他审批', 'approval', 3)]}
+      tasks={[]} logs={[log]}
+    />)
+    expect(screen.getByText('金额判断').closest('.flow-progress-item')?.className).toContain('is-done')
+    expect(screen.getByText('其他审批').closest('.flow-progress-item')?.className).toContain('is-pending')
+    expect(screen.getByText('复核').closest('.flow-progress-item')?.className).toContain('is-current')
+  })
+
+  it('新一轮重提不会把历史条件判断当作当前轮完成', () => {
+    const log: FlowLogDTO = {
+      id: 10, instance_id: instance.id, node_key: 'condition',
+      uid: 1, action: 'condition', content: '条件判断完成', create_time: instance.create_time,
+    }
+    render(<InstanceProgress instance={{ ...instance, version: 2, current_node_key: 'review' }}
+      nodes={[node('condition', '金额判断', 'condition', 1), node('review', '复核', 'approval', 2)]}
+      tasks={[]} logs={[log, { ...log, id: 11, action: 'resubmit', node_key: 'review', create_time: '2026-12-20T11:00:00+08:00' }]} />)
+    expect(screen.getByText('金额判断').closest('.flow-progress-item')?.className).toContain('is-pending')
+  })
+
+  it('历史办结实例没有条件判断记录时不声称该条件已经执行', () => {
+    render(<InstanceProgress instance={{ ...instance, status: 2, current_node_key: 'end' }}
+      nodes={[node('condition', '金额判断', 'condition', 1), node('end', '结束', 'end', 2)]} tasks={[]} />)
+    expect(screen.getByText('金额判断').closest('.flow-progress-item')?.querySelector('.flow-progress-state')?.textContent).toBe('未记录')
+  })
+
   it('展示审批意见与同一操作日志一次，并翻译办结动作', () => {
     const comment: FlowCommentDTO = {
       id: 1, instance_id: instance.id, task_id: 10, node_key: 'approval',

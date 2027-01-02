@@ -47,12 +47,13 @@ const LOG_ACTION_TEXT: Record<string, string> = {
   transfer: '转办',
   resubmit: '重提',
   cc: '抄送',
+  condition: '条件判断',
   parallel_fork: '进入并行分叉',
   parallel_join: '完成并行汇合',
   parallel_cancel: '并行分支随驳回撤销',
 }
 
-type NodeState = 'done' | 'current' | 'error' | 'pending'
+type NodeState = 'done' | 'current' | 'error' | 'pending' | 'skipped' | 'unrecorded'
 
 function resolveNodeState(
   node: FlowNodeDTO,
@@ -61,6 +62,7 @@ function resolveNodeState(
   ccs: FlowCcDTO[],
   executions: FlowNodeExecutionDTO[],
   activeNodeKeys: string[],
+  completedConditions: Set<string>,
 ): NodeState {
   const currentKeys =
     activeNodeKeys.length > 0
@@ -78,8 +80,10 @@ function resolveNodeState(
   if (node.type === 'end' && instance.status === 2) {
     return 'done'
   }
-  if (node.type === 'condition' && instance.status === 2) {
-    return 'done'
+  if (node.type === 'condition') {
+    if (completedConditions.has(node.node_key)) return 'done'
+    // Older instances may not have recorded traversed conditions; avoid claiming they ran.
+    if (instance.status === 2) return 'unrecorded'
   }
   if (node.type === 'start' && instance.status !== 0) {
     return 'done'
@@ -103,6 +107,9 @@ function resolveNodeState(
   if (nodeTasks.some((task) => task.status === 2) && nodeTasks.every((task) => [2, 4, 5].includes(task.status))) {
     return 'done'
   }
+  if (instance.status === 2 && nodeTasks.length === 0 && (node.type === 'approval' || node.type === 'handle')) {
+    return 'skipped'
+  }
   return 'pending'
 }
 
@@ -116,6 +123,8 @@ function nodeStateText(state: NodeState, instance: FlowInstanceDTO): string {
   if (state === 'error') {
     return '已驳回'
   }
+  if (state === 'skipped') return '已跳过'
+  if (state === 'unrecorded') return '未记录'
   return '待处理'
 }
 
@@ -137,6 +146,9 @@ export function InstanceProgress({
   logs?: FlowLogDTO[]
 }) {
   const lastResubmit = Math.max(0, ...logs.filter((log) => log.action === 'resubmit').map((log) => timeValue(log.create_time)))
+  const completedConditions = new Set(logs.filter((log) =>
+    log.action === 'condition' && timeValue(log.create_time) >= lastResubmit,
+  ).map(log => log.node_key))
   const ccList = (ccs || []).filter((cc) => timeValue(cc.create_time) >= lastResubmit)
   const currentExecutions = executions.filter((execution) => timeValue(execution.create_time) >= lastResubmit)
   const taskRound = (task: FlowTaskDTO) => task.round ?? (timeValue(task.create_time) >= lastResubmit ? instance.version : 1)
@@ -157,6 +169,7 @@ export function InstanceProgress({
           ccList,
           currentExecutions,
           activeNodeKeys,
+          completedConditions,
         )
         const typeMeta = FLOW_NODE_TYPE_META[node.type]
         return (
@@ -181,6 +194,7 @@ export function InstanceProgress({
                   {formatDateTime(instance.create_time)}
                 </div>
               )}
+              {state === 'unrecorded' && <div className="v-meta">本轮无条件判断执行记录</div>}
               {node.type === 'condition' && (
                 <div className="v-meta">
                   {node.condition_json
