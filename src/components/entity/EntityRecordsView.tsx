@@ -520,10 +520,17 @@ export default function EntityRecordsView({
     },
     {
       title: '操作',
-      width: 140,
+      width: 180,
       align: 'right',
       render: (_, row) => (
         <Space size={2} onClick={(event) => event.stopPropagation()}>
+          <Button
+            size="small"
+            type="link"
+            onClick={() => setSelectedRow(row)}
+          >
+            详情
+          </Button>
           {canEdit && <Button
             size="small"
             type="link"
@@ -1914,7 +1921,7 @@ function RecordDetailDrawer({
   return (
     <Drawer
       title={row ? `记录详情：${String(row.title || `#${row.id}`)}` : '记录详情'}
-      width={760}
+      width="min(100vw, clamp(980px, 72vw, 1280px))"
       open={row !== null}
       onClose={onClose}
       extra={row && detail.record_permissions?.can_edit !== false ? <Button onClick={() => onEdit(row)}>编辑记录</Button> : undefined}

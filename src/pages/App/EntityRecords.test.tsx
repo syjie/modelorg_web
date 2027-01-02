@@ -846,7 +846,8 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     )
     vi.mocked(fetchRecordDetails).mockResolvedValue({ details: [makeMasterList()] })
     renderPage()
-    fireEvent.click(await screen.findByText('测试记录'))
+    await screen.findByText('测试记录')
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
     expect(await screen.findByRole('tab', { name: '项目基础信息' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '进入子表' })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: '子项目列表' }))
@@ -893,7 +894,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     renderPage()
     await screen.findByText('测试记录')
 
-    fireEvent.click(screen.getByText('测试记录'))
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
     const input = await screen.findByDisplayValue('原明细')
     fireEvent.change(input, { target: { value: '本地修改' } })
     fireEvent.click(screen.getByRole('button', { name: /保存明细/ }))
@@ -950,7 +951,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     renderPage()
     await screen.findByText('测试记录')
 
-    fireEvent.click(screen.getByText('测试记录'))
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
     fireEvent.change(await screen.findByDisplayValue('原明细'), {
       target: { value: '本地未保存' },
     })
@@ -997,7 +998,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     renderPage()
     await screen.findByText('测试记录')
 
-    fireEvent.click(screen.getByText('测试记录'))
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
     const enterButton = await screen.findByRole('button', { name: '进入子表' })
     await waitFor(() => expect(enterButton).toHaveProperty('disabled', false))
     fireEvent.click(enterButton)
@@ -1072,7 +1073,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     renderPage()
     await screen.findByText('测试记录')
 
-    fireEvent.click(screen.getByText('测试记录'))
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
     fireEvent.change(await screen.findByDisplayValue('原明细'), {
       target: { value: '重试修改' },
     })
@@ -1104,6 +1105,9 @@ describe('应用端实体记录页 /app/entities/:id', () => {
 
     fireEvent.click(screen.getByText('测试记录'))
     const titleInput = await screen.findByDisplayValue('测试记录')
+    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
+    fireEvent.click(titleInput)
+    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
     fireEvent.change(titleInput, { target: { value: '更新标题' } })
     fireEvent.keyDown(titleInput, { key: 'Enter' })
     await waitFor(() =>
@@ -1114,6 +1118,63 @@ describe('应用端实体记录页 /app/entities/:id', () => {
         '2026-12-16T10:00:00+08:00',
       ),
     )
+  })
+
+  it('行内选择、保存和取消不会打开详情，详情入口和非编辑单元格仍可打开抽屉', async () => {
+    const catalog = makeKanbanCatalog('edit')
+    vi.mocked(fetchEntityDetail).mockResolvedValue({
+      ...makeDetail(),
+      fields: [...FIELDS, STATUS_FIELD],
+    })
+    vi.mocked(fetchEntityViews).mockResolvedValue({
+      ...catalog,
+      preferred_view_id: 0,
+      views: [],
+      default_view: {
+        ...catalog.default_view,
+        config_json: {
+          ...catalog.default_view.config_json,
+          fields: ['title', 'name', 'amount', 'status_text'],
+        },
+        field_access: { title: 'edit', name: 'edit', amount: 'read', status_text: 'edit' },
+      },
+    })
+    vi.mocked(fetchEntityLayout).mockImplementation((_id, layoutType) =>
+      Promise.resolve(layoutType === 'list' ? {
+        ...LIST_LAYOUT,
+        schema_json: {
+          fields: [...(LIST_LAYOUT.schema_json?.fields || []), { field: 'status_text', visible: true, width: 'third' }],
+        },
+      } : NEW_LAYOUT),
+    )
+    vi.mocked(fetchRecords).mockResolvedValue({
+      total: 1,
+      list: [{ id: 10, title: '测试记录', name: '名称A', amount: 100, status_text: 'open', update_time: '2026-12-16T10:00:00+08:00' }],
+    })
+    renderPage()
+    await screen.findByText('测试记录')
+    const detailTitle = '记录详情：测试记录'
+
+    fireEvent.click(screen.getByText('名称A'))
+    fireEvent.change(await screen.findByDisplayValue('名称A'), { target: { value: '取消的值' } })
+    fireEvent.click(screen.getByRole('button', { name: '取消编辑' }))
+    expect(screen.queryByText(detailTitle)).toBeNull()
+    expect(updateRecord).not.toHaveBeenCalled()
+
+    const statusCell = screen.getByText('待处理').closest('td')
+    if (!statusCell) throw new Error('未找到状态单元格')
+    fireEvent.click(screen.getByText('待处理'))
+    expect(screen.queryByText(detailTitle)).toBeNull()
+    fireEvent.mouseDown(within(statusCell).getByRole('combobox'))
+    const option = await screen.findByText('已完成')
+    fireEvent.click(option)
+    expect(screen.queryByText(detailTitle)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '保存编辑' }))
+    await waitFor(() => expect(updateRecord).toHaveBeenCalledWith(1, 10, { status_text: 'done' }, '2026-12-16T10:00:00+08:00'))
+    expect(screen.queryByText(detailTitle)).toBeNull()
+
+    fireEvent.click(screen.getByText('100'))
+    expect(await screen.findByText(detailTitle)).toBeTruthy()
   })
 
   it('支持删除记录、导出当前筛选数据与导入文件', async () => {

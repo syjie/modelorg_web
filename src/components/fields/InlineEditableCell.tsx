@@ -92,7 +92,11 @@ export default function InlineEditableCell({
     return (
       <Tooltip title={editable ? '点击编辑' : undefined}>
         <div
-          onClick={startEdit}
+          onClick={(event) => {
+            if (!editable) return
+            event.stopPropagation()
+            startEdit()
+          }}
           style={{ minHeight: 24, cursor: editable ? 'pointer' : 'default', padding: '4px 0' }}
         >
           <FieldValue field={field} value={displayValue()} organizationLabels={record.__organization_labels} />
@@ -102,7 +106,7 @@ export default function InlineEditableCell({
   }
 
   return (
-    <Space.Compact style={{ width: '100%' }} onKeyDown={(e) => {
+    <Space.Compact style={{ width: '100%' }} onClick={(event) => event.stopPropagation()} onKeyDown={(e) => {
       if (e.key === 'Enter') {
         void save()
       } else if (e.key === 'Escape') {
