@@ -59,7 +59,6 @@ import MasterDetailEditor from './MasterDetailEditor'
 import EntityViewManager from './EntityViewManager'
 import FieldFormItem from '../fields/FieldFormItem'
 import FieldValue from '../fields/FieldValue'
-import InlineEditableCell from '../fields/InlineEditableCell'
 import { isComputedField, isInlineEditableField } from '../fields/types'
 import { useLookupOptions, type LookupOptionsHandle } from '../fields/useLookupOptions'
 import Icon from '../icons'
@@ -252,7 +251,7 @@ function runtimeBaseStates(
   return baseFieldStates(fields, permissions)
 }
 
-/** 实体记录运行时视图：按列表/新建布局渲染记录表格、行内编辑、新增、删除与导入导出。 */
+/** 实体记录运行时视图：按布局渲染记录列表、详情、独立编辑、新增、删除与导入导出。 */
 export default function EntityRecordsView({
   detail,
   listLayout,
@@ -293,7 +292,6 @@ export default function EntityRecordsView({
     return sorts.length ? sorts.join(',') : undefined
   }, [listLayout])
   const lookupState = useLookupOptions(detail.fields, detail.relations)
-  const lookupOptions = lookupState.options
   const importEntity = useMemo<EntityListItem>(
     () => ({ ...detail.entity, field_count: detail.fields.length }),
     [detail],
@@ -469,12 +467,6 @@ export default function EntityRecordsView({
     }
   }
 
-  const catalogReadyForEntity =
-    catalogStatus === 'ready' && viewCatalog?.entity_id === detail.entity.id
-  const fieldEditable = (field: string) =>
-    catalogReadyForEntity &&
-    Boolean(activeView) &&
-    activeView?.field_access[field] === 'edit'
   const configuredTitle = enabledFields.find((field) => field.field === detail.entity.title_field && field.field !== 'title')
   const entries = resolveViewTableEntries(enabledFields, listLayout, activeView)
   const canCreate = detail.record_permissions?.can_create !== false
@@ -494,21 +486,12 @@ export default function EntityRecordsView({
       render: (_: unknown, row: RecordRow) =>
         isPendingFormula(field, row) ? (
           <Tag color="orange">待计算</Tag>
-        ) : isInlineEditableField(field) ? (
-          <InlineEditableCell
-            entityId={detail.entity.id}
-            field={field}
-            record={row}
-            readOnly={!canEdit || !fieldEditable(field.field)}
-            options={lookupOptions[field.id]}
-            loading={lookupState.loading[field.id]}
-            onLookupSearch={(keyword) => {
-              void lookupState.search(field.id, keyword)
-            }}
-            onSaved={() => void reload()}
-          />
         ) : (
-          <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />
+          <FieldValue
+            field={field}
+            value={field.type === 'lookup' ? row[`${field.field}_title`] || row[`${field.field}_id`] : row[field.field]}
+            organizationLabels={row.__organization_labels}
+          />
         ),
     })),
     { title: '创建人', dataIndex: 'create_uid', width: 90 },
@@ -586,6 +569,7 @@ export default function EntityRecordsView({
       columns={columns}
       scroll={{ x: 'max-content' }}
       onRow={(row) => ({
+        style: { cursor: 'pointer' },
         onClick: () => setSelectedRow(row),
       })}
       pagination={

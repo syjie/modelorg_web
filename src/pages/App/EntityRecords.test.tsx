@@ -1088,7 +1088,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     expect(calls[0]?.[4]).toBe(calls[1]?.[4])
   })
 
-  it('支持关键字搜索和行内编辑记录', async () => {
+  it('支持关键字搜索，点击字段仅打开详情，记录编辑通过独立入口', async () => {
     renderPage()
     await screen.findByText('测试记录')
 
@@ -1104,23 +1104,23 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     )
 
     fireEvent.click(screen.getByText('测试记录'))
-    const titleInput = await screen.findByDisplayValue('测试记录')
-    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
-    fireEvent.click(titleInput)
-    expect(screen.queryByText('记录详情：测试记录')).toBeNull()
-    fireEvent.change(titleInput, { target: { value: '更新标题' } })
-    fireEvent.keyDown(titleInput, { key: 'Enter' })
+    expect(await screen.findByText('记录详情：测试记录')).toBeTruthy()
+    expect(screen.queryByDisplayValue('测试记录')).toBeNull()
+    expect(screen.queryByRole('button', { name: '保存编辑' })).toBeNull()
+    expect(updateRecord).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑记录' }))
+    expect(await screen.findByText('编辑记录：测试记录')).toBeTruthy()
+    fireEvent.change(await screen.findByDisplayValue('名称A'), { target: { value: '名称B' } })
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
     await waitFor(() =>
       expect(updateRecord).toHaveBeenCalledWith(
-        1,
-        10,
-        { title: '更新标题' },
-        '2026-12-16T10:00:00+08:00',
+        1, 10, { name: '名称B' }, '2026-12-16T10:30:00+08:00',
       ),
     )
   })
 
-  it('行内选择、保存和取消不会打开详情，详情入口和非编辑单元格仍可打开抽屉', async () => {
+  it.each(['名称A', '待处理', '100'])('列表字段 %s 不再提供行内编辑', async (value) => {
     const catalog = makeKanbanCatalog('edit')
     vi.mocked(fetchEntityDetail).mockResolvedValue({
       ...makeDetail(),
@@ -1136,7 +1136,7 @@ describe('应用端实体记录页 /app/entities/:id', () => {
           ...catalog.default_view.config_json,
           fields: ['title', 'name', 'amount', 'status_text'],
         },
-        field_access: { title: 'edit', name: 'edit', amount: 'read', status_text: 'edit' },
+        field_access: { title: 'edit', name: 'edit', amount: 'edit', status_text: 'edit' },
       },
     })
     vi.mocked(fetchEntityLayout).mockImplementation((_id, layoutType) =>
@@ -1153,28 +1153,12 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     })
     renderPage()
     await screen.findByText('测试记录')
-    const detailTitle = '记录详情：测试记录'
-
-    fireEvent.click(screen.getByText('名称A'))
-    fireEvent.change(await screen.findByDisplayValue('名称A'), { target: { value: '取消的值' } })
-    fireEvent.click(screen.getByRole('button', { name: '取消编辑' }))
-    expect(screen.queryByText(detailTitle)).toBeNull()
+    fireEvent.click(screen.getByText(value))
+    expect(await screen.findByText('记录详情：测试记录')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '保存编辑' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '取消编辑' })).toBeNull()
+    expect(screen.queryByDisplayValue(value)).toBeNull()
     expect(updateRecord).not.toHaveBeenCalled()
-
-    const statusCell = screen.getByText('待处理').closest('td')
-    if (!statusCell) throw new Error('未找到状态单元格')
-    fireEvent.click(screen.getByText('待处理'))
-    expect(screen.queryByText(detailTitle)).toBeNull()
-    fireEvent.mouseDown(within(statusCell).getByRole('combobox'))
-    const option = await screen.findByText('已完成')
-    fireEvent.click(option)
-    expect(screen.queryByText(detailTitle)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '保存编辑' }))
-    await waitFor(() => expect(updateRecord).toHaveBeenCalledWith(1, 10, { status_text: 'done' }, '2026-12-16T10:00:00+08:00'))
-    expect(screen.queryByText(detailTitle)).toBeNull()
-
-    fireEvent.click(screen.getByText('100'))
-    expect(await screen.findByText(detailTitle)).toBeTruthy()
   })
 
   it('支持删除记录、导出当前筛选数据与导入文件', async () => {

@@ -43,7 +43,8 @@ src/components/fields  共用字段组件（FieldInput / FieldValue / InlineEdit
   流程列表/设计器、菜单、用户、部门、角色和日志都在独立管理外壳内。
 - 实体配置使用 `/admin/entities` 与 `/admin/entities/:id`，设计器只包含基础信息、
   字段、布局、关联关系和权限；记录列表、新增编辑、导入导出在应用端运行页。
-- 行内编辑：点击列表单元格直接修改，单格 patch + `update_time` 乐观锁；
+- 记录列表暂不提供行内编辑：点击列表行查看详情，使用「编辑」或详情中的「编辑记录」进入编辑表单；
+  记录保存仍使用 `update_time` 乐观锁。
   新增记录与 lookup 选项复用 `FieldInput` 渲染器（与运行时/设计器共用组件库）。
 - 布局配置：实体设计器的「布局配置」读写管理端布局接口，支持 new/detail/list/mobile、
   字段顺序/显隐/宽度；应用端实体运行页读取已发布布局。
