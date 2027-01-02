@@ -28,10 +28,11 @@ import { useDesignTranslation } from '../../hooks/useDesignTranslation'
 import { errorMessage } from '../../utils/error'
 import { DEFAULT_SOURCE_OPTIONS } from '../../utils/fieldConfig'
 import { saveBlob } from '../../utils/download'
+import { RECORD_SYSTEM_FIELDS, recordSystemField, listLayoutFields } from '../../utils/recordSystemFields'
 import './entityCanvas.css'
 
 type Device = 'desktop' | 'mobile'
-type DragItem = { component: string } | { field: number } | { node: string }
+type DragItem = { component: string } | { field: number } | { node: string } | { systemField: string }
 const LAYOUT_DRAG_TYPE = 'application/modelorg-layout'
 const dropLabels: Record<CanvasDropPosition, string> = {
   before: '在上方插入新行', after: '在下方插入新行', left: '左侧并排插入', right: '右侧并排插入',
@@ -318,6 +319,7 @@ export default function EntityCanvas() {
   }
   const draggedNode = (item: DragItem) => {
     if ('node' in item) return findLayoutNode(tree, item.node)
+    if ('systemField' in item) return findLayoutNodeByField(tree, item.systemField)
     if ('field' in item) {
       const field = design.fields.find(entry => entry.id === item.field)
       return field && findLayoutNodeByField(tree, field.field)
@@ -327,6 +329,7 @@ export default function EntityCanvas() {
   const dragNodeType = (item: DragItem): FormLayoutNode['type'] | undefined => {
     const existing = draggedNode(item)
     if (existing) return existing.type
+    if ('systemField' in item) return recordSystemField(item.systemField) ? 'field' : undefined
     if ('field' in item) return design.fields.some(field => field.id === item.field && field.status === 1) ? 'field' : undefined
     if ('component' in item) {
       const component = ENTITY_COMPONENTS.find(entry => entry.key === item.component)
@@ -342,7 +345,7 @@ export default function EntityCanvas() {
   const insert = (drag: DragItem, target?: string, position: CanvasDropPosition = 'after', container?: string, fromDrag = false) => {
     if (!canWrite) return
     const existing = draggedNode(drag)
-    if ('field' in drag && existing && !fromDrag) { pick(existing.id); return }
+    if (('field' in drag || 'systemField' in drag) && existing && !fromDrag) { pick(existing.id); return }
     const destination = target ? canvasParentOf(tree, target) : container
     if (!acceptsDrag(drag, destination)) { message.warning('该组件不能放入当前容器'); return }
     const placement = { target, position, container: destination, mobile: device === 'mobile' }
@@ -377,6 +380,10 @@ export default function EntityCanvas() {
         }
         node = fieldNode(field)
       }
+    } else if ('systemField' in drag) {
+      const field = recordSystemField(drag.systemField)
+      if (!field) return
+      node = fieldNode(field)
     } else if ('field' in drag) {
       const field = design.fields.find(item => item.id === drag.field && item.status === 1)
       if (!field) return
@@ -444,8 +451,9 @@ export default function EntityCanvas() {
     const index = nodes.findIndex(node => node.id === nearest.id)
     if (index < 0) return
     const target = nodes[index]
-    const sourceField = 'field' in source ? design.fields.find(field => field.id === source.field)
-      : sourceNode?.type === 'field' ? design.fields.find(field => field.field === sourceNode.field) : undefined
+    const sourceField = 'systemField' in source ? recordSystemField(source.systemField)
+      : 'field' in source ? design.fields.find(field => field.id === source.field)
+      : sourceNode?.type === 'field' ? design.fields.find(field => field.field === sourceNode.field) || recordSystemField(sourceNode.field) : undefined
     const sourceComponent = 'component' in source ? ENTITY_COMPONENTS.find(item => item.key === source.component) : undefined
     const sourceType = sourceField?.type || sourceComponent?.type
     const { start, end } = canvasRowBounds(nodes, index)
@@ -757,7 +765,7 @@ export default function EntityCanvas() {
     onDragOver={event => overGrid(event, nodes, container)} onDrop={event => dropOnGrid(event, nodes, container)}
     onDragLeave={event => leaveContainer(event, container)}>
     {nodes.map(node => {
-      const field = node.type === 'field' ? design.fields.find(item => item.field === node.field) : undefined
+      const field = node.type === 'field' ? design.fields.find(item => item.field === node.field) || recordSystemField(node.field) : undefined
       const active = selected === node.id
       const source = draggingNodeId === node.id
       const span = resizePreview?.id === node.id ? resizePreview.span : node.span || 24
@@ -767,7 +775,7 @@ export default function EntityCanvas() {
         role="button" tabIndex={0} aria-pressed={active} onClick={event => { event.stopPropagation(); pick(node.id) }}
         onKeyDown={event => { if (event.key === 'Enter') pick(node.id) }} draggable={canWrite && !!field}
         onDragStart={event => setDrag(event, { node: node.id })}>
-        <div className="ec-label">{field?.label || '标题'} {field?.validate_json?.required && <span className="required">*</span>} {design.entity.title_field === node.field && <span className="ec-star">☆</span>}
+        <div className="ec-label">{field?.label || '标题'} {node.type === 'field' && recordSystemField(node.field) && <Tag>只读</Tag>} {field?.validate_json?.required && <span className="required">*</span>} {design.entity.title_field === node.field && <span className="ec-star">☆</span>}
           {active && canWrite && <Space size={0} className="ec-field-actions">
             <Button size="small" type="text" aria-label="上移" onClick={event => { event.stopPropagation(); move(node.id, -1) }}>↑</Button>
             <Button size="small" type="text" aria-label="下移" onClick={event => { event.stopPropagation(); move(node.id, 1) }}>↓</Button>
@@ -776,7 +784,7 @@ export default function EntityCanvas() {
           </Space>}
         </div>
         <div className={"ec-field-control" + (field?.type === "masterDetail" ? " subtable-control" : "")}>
-          {field ? field.type === 'masterDetail' ? renderSubtable(field)
+          {node.type === 'field' && recordSystemField(node.field) ? <Input disabled placeholder="保存后自动生成" /> : field ? field.type === 'masterDetail' ? renderSubtable(field)
             : <FieldInput field={field} disabled options={field.options_json || []} placeholder={field.props_json?.placeholder || '请输入' + field.label} />
             : <Input disabled placeholder="请输入标题" />}
         </div>
@@ -1307,11 +1315,18 @@ export default function EntityCanvas() {
     }}>{selectedNode.type === 'group' && selectedNode.reference ? '移除实时引用' : '移除布局容器'}</Button>
   </Form>
 
+  const selectedSystemField = selectedNode?.type === 'field' ? recordSystemField(selectedNode.field) : undefined
+  const systemProperties = selectedSystemField && selectedNode && <div>
+    <Tag>系统字段 · 只读</Tag>
+    <h4>{selectedSystemField.label}</h4>
+    <p className="v-meta">由系统自动生成或更新，仅可调整展示位置，不能编辑、停用或删除系统字段。</p>
+    <Button disabled={!canWrite} onClick={() => { changeTree(removeCanvasField(tree, selectedSystemField.field)); setSelected(undefined) }}>从画布移除</Button>
+  </div>
   const propertyPanel = <ConfigProvider componentSize="small" theme={propertyPanelTheme} space={{ size: 6 }}>
     <div className="ec-property-panel">
       <div className="ec-panel-title">{selectedChild ? parentSelectedField?.label + " / " + selectedField?.label : selectedField ? "字段属性" : "布局属性"}</div>
       {selectedChild && <Button type="link" onClick={() => setSelectedChild(undefined)}>返回子表配置</Button>}
-      {fieldProperties || containerProperties || <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择画布中的组件后编辑属性" />}
+      {systemProperties || fieldProperties || containerProperties || <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择画布中的组件后编辑属性" />}
     </div>
   </ConfigProvider>
 
@@ -1337,23 +1352,30 @@ export default function EntityCanvas() {
       { key: 'custom', label: '自定义字段', children: design.fields.filter(field => !field.is_system && field.status === 1 && (field.label + field.field).toLowerCase().includes(search.toLowerCase())).map(field =>
         <button className="ec-field-list" type="button" key={field.id} draggable={canWrite} onDragStart={event => setDrag(event, { field: field.id })}
           onClick={() => insert({ field: field.id })}>{field.label} <span>{placed.has(field.field) ? '✓' : '+'}</span></button>) },
-      { key: 'system', label: '系统字段', children: design.fields.filter(field => field.is_system).map(field => <div key={field.id}>{field.label}</div>) },
+      { key: 'system', label: '系统字段', children: [...RECORD_SYSTEM_FIELDS, ...design.fields.filter(field => field.is_system && !recordSystemField(field.field))]
+        .filter(field => (field.label + field.field).toLowerCase().includes(search.toLowerCase())).map(field => recordSystemField(field.field)
+          ? <button className="ec-field-list" type="button" key={field.id} draggable={canWrite} disabled={!canWrite}
+            onDragStart={event => setDrag(event, { systemField: field.field })}
+            onClick={() => insert({ systemField: field.field })}>{field.label} <span>{placed.has(field.field) ? '✓' : '只读 +'}</span></button>
+          : <div key={field.id}>{field.label}</div>) },
       { key: 'disabled', label: '已停用', children: design.fields.filter(field => field.status === 0).map(field => <Button type="link" key={field.id} onClick={() => pick('field_' + field.id)}>{field.label}</Button>) },
     ]} />}
   </>
 
   const listLayout = entityLayout(design, 'list')
   const activeFields = design.fields.filter(field => field.status === 1)
-  const listFields: LayoutFieldDTO[] = listLayout?.schema_json?.fields || [{ field: 'title', visible: true, width: 'full' }, ...activeFields.filter(field => field.field !== 'title').map(field => ({ field: field.field, visible: true, width: 'full' as const }))]
+  const listFields = listLayoutFields(listLayout, activeFields)
+  const listFieldOptions = [...activeFields.filter(field => field.field !== 'title' && !recordSystemField(field.field)), ...RECORD_SYSTEM_FIELDS]
+
   const changeList = (fields: LayoutFieldDTO[], settings: Record<string, unknown> = {}) => {
     const layout = { id: 0, entity_id: design.entity.id, layout_type: 'list', name: '默认列表布局', is_default: true, ...listLayout,
-      schema_json: { ...listLayout?.schema_json, ...settings, fields } }
+      schema_json: { ...listLayout?.schema_json, ...settings, fields, system_fields_configured: true } }
     change({ ...design, layouts: listLayout ? design.layouts.map(item => item.layout_type === 'list' && item.id === listLayout.id ? layout : item) : [...design.layouts, layout] })
   }
   const roleAcl = design.acls.find(item => item.role_id === roleID)
   const listPanel = <div className="ec-content-card"><h3>列表字段</h3>
     <Select mode="multiple" value={listFields.filter(item => item.visible !== false).map(item => item.field)} style={{ width: '100%' }}
-      disabled={!canWrite} options={[{ value: 'title', label: '系统标题' }, ...activeFields.map(field => ({ value: field.field, label: field.label }))]}
+      disabled={!canWrite} options={[{ value: 'title', label: '系统标题' }, ...listFieldOptions.map(field => ({ value: field.field, label: field.label }))]}
       onChange={keys => changeList(keys.map(field => ({ ...listFields.find(item => item.field === field), field, width: listFields.find(item => item.field === field)?.width || 'full', visible: true })))} />
     <Form layout="vertical" style={{ marginTop: 12 }}>
       <Form.Item label="关键字搜索字段"><Select mode="multiple" value={(listLayout?.schema_json?.search_fields as string[] | undefined) || ['title']} disabled={!canWrite}
@@ -1362,9 +1384,9 @@ export default function EntityCanvas() {
     </Form>
     <p className="v-meta" style={{ margin: '12px 0 4px' }}>仅勾选「点击打开详情」的字段可以点击进入记录详情，其他字段可直接选择、复制；不勾选任何字段也可使用列表的「详情」按钮。</p>
     <Table size="small" style={{ marginTop: 12 }} rowKey="field" pagination={false} dataSource={listFields.filter(item => item.visible !== false)} columns={[
-      { title: '列', render: (_, item) => activeFields.find(field => field.field === item.field)?.label || (item.field === 'title' ? '系统标题' : item.field) },
+      { title: '列', render: (_, item) => listFieldOptions.find(field => field.field === item.field)?.label || (item.field === 'title' ? '系统标题' : item.field) },
       { title: '点击打开详情', render: (_, item) => <Checkbox
-        aria-label={`${activeFields.find(field => field.field === item.field)?.label || (item.field === 'title' ? '系统标题' : item.field)}点击打开详情`}
+        aria-label={`${listFieldOptions.find(field => field.field === item.field)?.label || (item.field === 'title' ? '系统标题' : item.field)}点击打开详情`}
         checked={item.openDetail === true} disabled={!canWrite}
         onChange={event => changeList(listFields.map(old => old.field === item.field ? { ...old, openDetail: event.target.checked } : old))} /> },
       { title: '宽度', render: (_, item) => <InputNumber min={80} max={800} value={item.columnWidth} disabled={!canWrite}

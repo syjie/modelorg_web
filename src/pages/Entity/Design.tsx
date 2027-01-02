@@ -46,6 +46,7 @@ import {
 } from '../../api/entity'
 import type { DesignIssue } from '../../api/design'
 import { TITLE_FIELD } from '../../components/entity/recordField'
+import { RECORD_SYSTEM_FIELDS, recordSystemField, listLayoutFields } from '../../utils/recordSystemFields'
 import DesignIssuePanel from '../../components/design/DesignIssuePanel'
 import LegacyPageEventMappingList from '../../components/design/LegacyPageEventMappingList'
 import EntityViewManager from '../../components/entity/EntityViewManager'
@@ -440,7 +441,7 @@ export default function EntityDesign() {
       setLayoutReady(false)
       try {
         const data = await fetchAdminEntityLayout(entityId, type)
-        const nextFields = configuredLayoutFields(data) || []
+        const nextFields = type === 'list' && isEntityLayoutConfigured(data) ? listLayoutFields(data, []) : configuredLayoutFields(data) || []
         const nextComponents = readPageComponents(data.schema_json?.components)
         const nextEvents = readPageEvents(data.schema_json?.events)
         const baseline: EntityLayoutDraftSnapshot = {
@@ -516,6 +517,7 @@ export default function EntityDesign() {
         schema_json: {
           ...(layout?.schema_json || {}),
           fields: layoutFields,
+          ...(layoutType === 'list' ? { system_fields_configured: true } : {}),
           components: layoutComponents,
           events: layoutEvents,
         },
@@ -2051,7 +2053,7 @@ function LayoutDesigner({
   const focusedFieldRef = useRef('')
 
   const allFields = useMemo<EntityFieldDTO[]>(
-    () => [TITLE_FIELD, ...detail.fields.filter((f) => f.status === 1).sort((a, b) => a.sort - b.sort)],
+    () => [TITLE_FIELD, ...detail.fields.filter((f) => f.status === 1 && !recordSystemField(f.field)).sort((a, b) => a.sort - b.sort), ...RECORD_SYSTEM_FIELDS],
     [detail.fields],
   )
   const fieldMap = useMemo(() => new Map(allFields.map((f) => [f.field, f])), [allFields])
@@ -2103,7 +2105,7 @@ function LayoutDesigner({
       initializedFor.current !== layoutType
     ) {
       initializedFor.current = layoutType
-      onLayoutFieldsChange(allFields.map((f) => ({ field: f.field, visible: true, width: 'full' })))
+      onLayoutFieldsChange(layoutType === 'list' ? listLayoutFields(null, detail.fields) : allFields.filter(f => !recordSystemField(f.field)).map((f) => ({ field: f.field, visible: true, width: 'full' })))
     }
   }, [loading, configured, layoutFields.length, allFields, layoutType, onLayoutFieldsChange])
 
@@ -2170,7 +2172,7 @@ function LayoutDesigner({
   }
 
   const resetLayout = () => {
-    onLayoutFieldsChange(allFields.map((f) => ({ field: f.field, visible: true, width: 'full' })))
+    onLayoutFieldsChange(layoutType === 'list' ? listLayoutFields(null, detail.fields) : allFields.filter(f => !recordSystemField(f.field)).map((f) => ({ field: f.field, visible: true, width: 'full' })))
   }
 
   const addPageComponent = (item: PagePaletteItem) => {

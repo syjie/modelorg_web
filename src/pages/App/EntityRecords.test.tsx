@@ -1211,6 +1211,40 @@ describe('应用端实体记录页 /app/entities/:id', () => {
     expect(await screen.findByText('记录详情：测试记录')).toBeTruthy()
   })
 
+  it('系统字段按布局显隐排序，在详情和编辑中只读且不提交', async () => {
+    const record = { id: 10, title: '测试记录', name: '名称A', amount: 100, create_uid: 7, update_uid: 8,
+      create_time: '2026-12-16T10:00:00+08:00', update_time: '2026-12-16T10:30:00+08:00',
+      __record_system_labels: { create_uid: '测试创建人', update_uid: '测试更新人' } }
+    vi.mocked(fetchRecords).mockResolvedValue({ total: 1, list: [record] })
+    vi.mocked(fetchRecord).mockResolvedValue(record)
+    const displayFields = [
+      { field: 'update_uid', visible: true, width: 'full' as const, defaultSort: 'desc' as const },
+      { field: 'name', visible: true, width: 'full' as const },
+      { field: 'create_uid', visible: true, width: 'full' as const },
+      { field: 'id', visible: false, width: 'full' as const },
+    ]
+    vi.mocked(fetchEntityLayout).mockImplementation((_id, layoutType) => Promise.resolve(layoutType === 'list' ? {
+      ...LIST_LAYOUT, schema_json: { system_fields_configured: true, fields: displayFields },
+    } : {
+      ...NEW_LAYOUT, schema_json: { fields: displayFields },
+    }))
+    renderPage()
+    await screen.findByText('测试更新人')
+    const headers = screen.getAllByRole('columnheader').map(el => el.textContent)
+    expect(headers).toEqual(['更新人', '名称', '创建人', '操作'])
+    await waitFor(() => expect(fetchRecords).toHaveBeenCalledWith(1, { page: 1, limit: 20, keyword: '', sort: '-update_uid' }))
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('测试创建人')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '编辑记录' }))
+    await screen.findByText('编辑记录：测试记录')
+    expect(await screen.findAllByText('测试更新人')).toHaveLength(2)
+    expect(screen.queryByDisplayValue('测试更新人')).toBeNull()
+    fireEvent.change(await screen.findByDisplayValue('名称A'), { target: { value: '名称B' } })
+    fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await waitFor(() => expect(updateRecord).toHaveBeenCalledWith(1, 10, { name: '名称B' }, record.update_time))
+  })
+
   it('支持删除记录、导出当前筛选数据与导入文件', async () => {
     renderPage()
     await screen.findByText('测试记录')

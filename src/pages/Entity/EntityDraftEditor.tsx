@@ -1,6 +1,6 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { Alert, App, Button, Checkbox, Drawer, Form, Input, Select, Space, Table, Tabs, Tag } from 'antd'
-import type { EntityDTO, EntityDetailDTO, EntityFieldDTO, EntityRelationDTO } from '../../api/entity'
+import type { EntityDTO, EntityDetailDTO, EntityFieldDTO, EntityRelationDTO, LayoutFieldDTO } from '../../api/entity'
 import { openEntityDraft, saveEntityDraft, type DraftDesign, type EntityDraft } from '../../api/entityDraft'
 import { ApiError } from '../../api/http'
 import { Modal, Upload } from 'antd'
@@ -10,6 +10,7 @@ import RuleDesigner from '../../components/design/RuleDesigner'
 import { isFormEditableField } from '../../components/fields/types'
 import { errorMessage } from '../../utils/error'
 import EntityHistory from './EntityHistory'
+import { RECORD_SYSTEM_FIELDS, listLayoutFields } from '../../utils/recordSystemFields'
 
 interface Props {
   entity: EntityDTO
@@ -208,14 +209,14 @@ export default function EntityDraftEditor({ entity, FieldEditor, onOpened }: Pro
           </> },
           { key: 'layout', label: '布局', children: ['new', 'detail', 'list', 'mobile'].map((type, index) => {
             const layout = design.layouts.find((item) => item.layout_type === type)
-            const columns: { field: string; visible: boolean }[] = layout?.schema_json?.fields || []
+            const columns: LayoutFieldDTO[] = type === 'list' ? listLayoutFields(layout, enabled) : layout?.schema_json?.fields || []
             return <Form.Item key={type} label={['新建', '详情', '列表', '手机'][index]}>
               <Select mode="multiple" placeholder="按显示顺序选择字段" value={columns.filter((item) => item.visible !== false).map((item) => item.field)}
-                options={enabled.map((field) => ({ value: field.field, label: field.label }))}
+                options={[{ value: 'title', label: '系统标题' }, ...enabled.map((field) => ({ value: field.field, label: field.label })), ...RECORD_SYSTEM_FIELDS.map(field => ({ value: field.field, label: field.label + '（只读）' }))]}
                 onChange={(keys: string[]) => {
                   const next = { entity_id: entity.id, layout_type: type, name: type, is_default: true, ...layout,
-                    schema_json: { ...layout?.schema_json, fields: keys.map((field) => ({
-                      ...columns.find((item) => item.field === field), field, visible: true,
+                    schema_json: { ...layout?.schema_json, ...(type === 'list' ? { system_fields_configured: true } : {}), fields: keys.map((field) => ({
+                      ...columns.find((item) => item.field === field), field, visible: true, width: columns.find(item => item.field === field)?.width || 'full',
                     })) } }
                   change({ layouts: layout ? design.layouts.map((item) => item === layout ? next : item) : [...design.layouts, next] })
                 }} />

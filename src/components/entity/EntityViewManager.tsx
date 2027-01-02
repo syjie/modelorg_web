@@ -38,6 +38,7 @@ import {
 } from '../../api/entity'
 import { fetchRoles } from '../../api/system'
 import { errorMessage } from '../../utils/error'
+import { RECORD_SYSTEM_FIELDS } from '../../utils/recordSystemFields'
 
 const FILTER_OPERATORS: Array<{ value: EntityViewFilterDTO['operator']; label: string }> = [
   { value: 'eq', label: '等于' },
@@ -160,6 +161,7 @@ export default function EntityViewManager({
   const fieldOptions = useMemo(
     () => [
       { value: 'title', label: '标题（title）' },
+      ...RECORD_SYSTEM_FIELDS.map(field => ({ value: field.field, label: `${field.label}（系统字段）` })),
       ...fields
         .filter((field) => field.status === 1 && field.type !== 'masterDetail')
         .sort((left, right) => left.sort - right.sort)

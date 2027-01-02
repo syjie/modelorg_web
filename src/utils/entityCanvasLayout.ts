@@ -1,5 +1,6 @@
 import type { EntityFieldDTO, EntityLayoutDTO, LayoutFieldDTO } from '../api/entity'
 import type { DraftDesign } from '../api/entityDraft'
+import { RECORD_SYSTEM_CODES, recordSystemField } from './recordSystemFields'
 import { collectLayoutFields, collectNodeIds, findLayoutNode, findLayoutNodeByField, insertLayoutNode, parseFormLayout, type FormLayout, type FormLayoutNode } from './process/formLayout'
 
 export type CanvasDropPosition = 'before' | 'after' | 'left' | 'right'
@@ -28,16 +29,16 @@ export function canvasLayout(design: DraftDesign): FormLayout {
   const layout = entityLayout(design, 'new')
   const enabled = design.fields.filter(field => field.status === 1)
   const fields = enabled.map(field => field.field)
-  const saved = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields])
+  const saved = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields, ...RECORD_SYSTEM_CODES])
   if (saved.layout) return saved.layout
   const entries = layout?.schema_json?.fields
   const visible = entries === undefined
     ? [...(design.entity.title_field === 'title' && design.entity.status !== 0 ? ['title'] : []), ...fields]
-    : entries.filter(entry => entry.visible !== false && (entry.field === 'title' || fields.includes(entry.field))).map(entry => entry.field)
+    : entries.filter(entry => entry.visible !== false && (entry.field === 'title' || fields.includes(entry.field) || recordSystemField(entry.field))).map(entry => entry.field)
   return {
     version: 1,
     nodes: visible.map(code => ({
-      id: 'field_' + (enabled.find(field => field.field === code)?.id ?? 'title'),
+      id: 'field_' + (enabled.find(field => field.field === code)?.id ?? recordSystemField(code)?.id ?? 'title'),
       type: 'field',
       field: code,
       span: WIDTH_SPAN[entries?.find(entry => entry.field === code)?.width || 'full'],
@@ -54,12 +55,15 @@ export function updateCanvasLayout(design: DraftDesign, tree: FormLayout): Draft
     ...layout?.schema_json?.fields?.find(item => item.field === field),
     field, visible: true, width: widthForSpan(findLayoutNodeByField(tree, field)?.span),
   }))
-  const hidden = (layout?.schema_json?.fields || []).filter(item => !placed.includes(item.field) && (item.field === 'title' || design.fields.some(field => field.field === item.field && field.status === 1)))
+  const hidden = (layout?.schema_json?.fields || []).filter(item => !placed.includes(item.field) && (item.field === 'title' || recordSystemField(item.field) || design.fields.some(field => field.field === item.field && field.status === 1)))
     .map(item => ({ ...item, visible: false }))
   const schema = { ...layout?.schema_json, fields: [...entries, ...hidden], form_layout: tree }
   const next = { id: 0, entity_id: design.entity.id, layout_type: 'new', name: '默认新建布局', is_default: true, ...layout, schema_json: schema }
   let layouts = layout ? design.layouts.map(item => item.id === layout.id && item.layout_type === 'new' ? next : item) : [...design.layouts, next]
-  if (detail && (detail.schema_json?.inherit_form === true || !Object.keys(detail.schema_json || {}).length)) {
+  if (!detail && placed.some(recordSystemField)) {
+    layouts = [...layouts, { id: 0, entity_id: design.entity.id, layout_type: 'detail', name: '默认详情布局', is_default: true,
+      schema_json: { fields: entries, form_layout: tree, inherit_form: true } }]
+  } else if (detail && (detail.schema_json?.inherit_form === true || !Object.keys(detail.schema_json || {}).length)) {
     layouts = layouts.map(item => item.layout_type === 'detail' && item.id === detail.id
       ? { ...item, schema_json: { ...detail.schema_json, fields: entries, form_layout: tree, inherit_form: true } } : item)
   }

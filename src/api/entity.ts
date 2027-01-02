@@ -319,6 +319,7 @@ export interface EntityLayoutDTO {
   name: string
   schema_json?: {
     fields?: LayoutFieldDTO[]
+    system_fields_configured?: boolean
     [key: string]: unknown
   } | null
   schema_version?: number

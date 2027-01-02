@@ -80,6 +80,7 @@ import {
   masterDetailRelationOf,
 } from '../../utils/masterDetail'
 import { configuredLayoutFields } from '../../utils/entityLayout'
+import { RECORD_SYSTEM_FIELDS, RECORD_SYSTEM_CODES, recordSystemField, systemFieldText, listLayoutFields, hasExplicitSystemColumns } from '../../utils/recordSystemFields'
 import { entityInitialValues } from '../../utils/entityDefaults'
 import { TITLE_FIELD } from './recordField'
 
@@ -151,15 +152,8 @@ function resolveTableEntries(
   enabledFields: EntityFieldDTO[],
   layout?: EntityLayoutDTO | null,
 ): ResolvedTableEntry[] {
-  const configured = configuredLayoutFields(layout)
-  if (!configured) {
-    return [
-      { field: TITLE_FIELD, width: 'full', isTitle: true },
-      ...enabledFields.map((field) => ({ field, width: 'full' as const, isTitle: false })),
-    ]
-  }
-
-  const fieldMap = new Map(enabledFields.map((field) => [field.field, field]))
+  const configured = listLayoutFields(layout, enabledFields)
+  const fieldMap = new Map([...enabledFields, ...RECORD_SYSTEM_FIELDS].map((field) => [field.field, field]))
   const entries: ResolvedTableEntry[] = []
   const seen = new Set<string>()
   for (const item of configured) {
@@ -187,13 +181,15 @@ function resolveViewTableEntries(
   view?: EntityViewDTO,
 ): ResolvedTableEntry[] {
   if (!view || view.id === 0) return resolveTableEntries(enabledFields, layout)
-  const fieldMap = new Map(enabledFields.map((field) => [field.field, field]))
+  const fieldMap = new Map([...enabledFields, ...RECORD_SYSTEM_FIELDS].map((field) => [field.field, field]))
   const layoutMap = new Map(
-    (configuredLayoutFields(layout) || []).map((item) => [item.field, item]),
+    listLayoutFields(layout, enabledFields).map((item) => [item.field, item]),
   )
   const entries: ResolvedTableEntry[] = []
   const seen = new Set<string>()
-  for (const name of view.config_json.fields || []) {
+  const names = view.config_json.fields || []
+  const selectedNames = hasExplicitSystemColumns(layout) || names.some(recordSystemField) ? names : ['id', ...names, 'create_uid', 'update_time']
+  for (const name of selectedNames) {
     if (seen.has(name)) continue
     const configured = layoutMap.get(name)
     if (name === 'title') {
@@ -228,7 +224,7 @@ function resolveFormEntries(
     return enabledFields.map((field) => ({ field, width: 'full' as const }))
   }
 
-  const fieldMap = new Map(enabledFields.map((field) => [field.field, field]))
+  const fieldMap = new Map([...enabledFields, ...RECORD_SYSTEM_FIELDS].map((field) => [field.field, field]))
   const entries: ResolvedFieldEntry[] = []
   const seen = new Set<string>()
   for (const item of configured) {
@@ -497,16 +493,16 @@ export default function EntityRecordsView({
     ? entries.filter((entry) => !entry.isTitle)
     : entries
   const columns: ColumnsType<RecordRow> = [
-    { title: 'ID', dataIndex: 'id', width: 80, align: 'right' },
     ...tableEntries.map(({ field, width, isTitle, layout }) => ({
       title: isTitle ? (configuredTitle?.label || '标题') : field.label,
       dataIndex: field.field,
       width: layout?.columnWidth || COLUMN_WIDTH[width],
       fixed: layout?.fixed,
       ellipsis: isTitle,
+      align: field.field === 'id' ? 'right' as const : undefined,
       onCell: layout?.openDetail === true ? (row: RecordRow) => detailEntryProps(() => setSelectedRow(row)) : undefined,
       render: (_: unknown, row: RecordRow) =>
-        isPendingFormula(field, row) ? (
+        recordSystemField(field.field) ? systemFieldText(field.field, row) : isPendingFormula(field, row) ? (
           <Tag color="orange">待计算</Tag>
         ) : (
           <FieldValue
@@ -516,13 +512,6 @@ export default function EntityRecordsView({
           />
         ),
     })),
-    { title: '创建人', dataIndex: 'create_uid', width: 90 },
-    {
-      title: '更新时间',
-      dataIndex: 'update_time',
-      width: 170,
-      render: (value: string) => (value ? new Date(value).toLocaleString() : '—'),
-    },
     {
       title: '操作',
       width: 180,
@@ -1228,6 +1217,7 @@ function RecordCreateDrawer({
     try {
       const payload = Object.fromEntries(
         Object.entries(values).filter(([key]) =>
+          !recordSystemField(key) &&
           !computedFields.has(key) &&
           !runtimeRules.states[key]?.readonly,
         ),
@@ -1253,9 +1243,10 @@ function RecordCreateDrawer({
     }
   }
 
-  const tree = parseFormLayout(newLayout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field)]).layout
+  const tree = parseFormLayout(newLayout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field), ...RECORD_SYSTEM_CODES]).layout
   const treeRef = useRef<FormLayoutRendererHandle>(null)
   const renderField = ({ field, layout }: ResolvedFieldEntry) => {
+    if (recordSystemField(field.field)) return <Form.Item label={field.label}><Typography.Text type="secondary">{systemFieldText(field.field)}</Typography.Text></Form.Item>
     const state = runtimeRules.states[field.field]
     if (state?.visible === false) return null
     return (<FieldFormItem
@@ -1347,7 +1338,7 @@ const relation = masterDetailRelationOf(field, detail.relations)
       destroyOnHidden
     >
       <Form form={form} layout="vertical">
-        {tree ? <FormLayoutRenderer ref={treeRef} layout={tree} fields={fields.map(field => field.field)}
+        {tree ? <FormLayoutRenderer ref={treeRef} layout={tree} fields={[...fields.map(field => field.field), ...RECORD_SYSTEM_CODES]}
           renderReference={(reference, title) => runtimeRules.states[reference.lookup_field]?.visible !== false &&
             <LookupLiveReference reference={reference} title={title} form={form} fields={fields} candidates={lookupOptions.options} />}
           renderField={code => {
@@ -1547,7 +1538,7 @@ function RecordEditDrawer({
       }
     }
     formEntries.forEach(({ field }) => {
-      if (computedFields.has(field.field)) return
+      if (recordSystemField(field.field) || computedFields.has(field.field)) return
       if (runtimeRules.states[field.field]?.readonly) return
       if (runtimeRules.states[field.field]?.visible === false) return
       if (JSON.stringify(values[field.field]) !== JSON.stringify(initialSeed[field.field])) {
@@ -1584,9 +1575,10 @@ function RecordEditDrawer({
     : undefined
   const showTitleInput = (!detail.entity.title_field || detail.entity.title_field === 'title') && titleVisibleInLayout(layout) && titleAccess !== 'hidden'
 
-  const tree = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field)]).layout
+  const tree = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field), ...RECORD_SYSTEM_CODES]).layout
   const treeRef = useRef<FormLayoutRendererHandle>(null)
   const renderField = ({ field, layout: item }: ResolvedFieldEntry) => {
+    if (recordSystemField(field.field)) return <Form.Item label={field.label}><Typography.Text>{systemFieldText(field.field, record)}</Typography.Text></Form.Item>
     const state = runtimeRules.states[field.field]
     if (state?.visible === false) return null
     return (<FieldFormItem
@@ -1678,7 +1670,7 @@ function RecordEditDrawer({
               style={{ marginBottom: 12 }}
             />
           )}
-          {tree ? <FormLayoutRenderer ref={treeRef} layout={tree} fields={fields.map(field => field.field)}
+          {tree ? <FormLayoutRenderer ref={treeRef} layout={tree} fields={[...fields.map(field => field.field), ...RECORD_SYSTEM_CODES]}
             renderReference={(reference, title) => runtimeRules.states[reference.lookup_field]?.visible !== false &&
               <LookupLiveReference reference={reference} title={title} form={form} fields={fields} candidates={lookupOptions.options} record={record} />}
             renderField={code => {
@@ -1731,7 +1723,7 @@ function MobileRecordCards({
               {shown.map(({ field }) => (
                 <small key={field.id} {...(detailFields.has(field.field) ? { ...detailEntryProps(() => onOpen(row)), role: 'link' } : {})}>
                   {field.label}：
-                  {isPendingFormula(field, row)
+                  {recordSystemField(field.field) ? systemFieldText(field.field, row) : isPendingFormula(field, row)
                     ? <Tag color="orange">待计算</Tag>
                     : field.type === 'lookup'
                     ? String(row[`${field.field}_title`] || '受限')
@@ -1768,7 +1760,7 @@ function RecordDetailDrawer({
   const entries = resolveFormEntries(fields, layout).filter(
     ({ field }) => !masterDetailRelationOf(field, detail.relations),
   )
-  const detailTree = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field)]).layout
+  const detailTree = parseFormLayout(layout?.schema_json?.form_layout, ['title', ...fields.map(field => field.field), ...RECORD_SYSTEM_CODES]).layout
   const summaryEntries = entries.filter((entry) => entry.layout?.summary)
   const masterDetailEntries = resolveFormEntries(fields, layout).filter(
     ({ field }) => Boolean(masterDetailRelationOf(field, detail.relations)),
@@ -1939,7 +1931,8 @@ function RecordDetailDrawer({
                   <Descriptions.Item key={field.id} label={field.label}>
                     {field.type === 'lookup'
                       ? String(row[`${field.field}_title`] || '受限')
-                      : isPendingFormula(field, row)
+                      : recordSystemField(field.field) ? systemFieldText(field.field, row)
+                        : isPendingFormula(field, row)
                         ? <Tag color="orange">待计算</Tag>
                         : <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />}
                   </Descriptions.Item>
@@ -1947,7 +1940,7 @@ function RecordDetailDrawer({
               </Descriptions>
             </section>
           )}
-          {detailTree ? <FormLayoutRenderer layout={detailTree} fields={fields.map(field => field.field)}
+          {detailTree ? <FormLayoutRenderer layout={detailTree} fields={[...fields.map(field => field.field), ...RECORD_SYSTEM_CODES]}
             renderReference={(reference, title) => fields.some(field => field.field === reference.lookup_field) &&
               <LookupReferenceDisplay title={title} value={referenceValue(row, reference)} />}
             renderField={code => {
@@ -1959,6 +1952,7 @@ function RecordDetailDrawer({
               const field = entry.field
               return <div className="record-detail-field"><Typography.Text type="secondary">{field.label}</Typography.Text><div>
                 {field.type === 'lookup' ? String(row[field.field + '_title'] || '关联记录受限') :
+                  recordSystemField(field.field) ? systemFieldText(field.field, row) :
                   isPendingFormula(field, row) ? <Tag color="orange">待计算</Tag> : <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />}
               </div></div>
             }} /> : Array.from(groups.entries()).map(([group, groupEntries]) => (
@@ -1989,7 +1983,8 @@ function RecordDetailDrawer({
                         {String(row[`${field.field}_title`] || '关联记录受限')}
                       </Button>
                     ) : (
-                      isPendingFormula(field, row)
+                      recordSystemField(field.field) ? systemFieldText(field.field, row)
+                        : isPendingFormula(field, row)
                         ? <Tag color="orange">待计算</Tag>
                         : <FieldValue field={field} value={row[field.field]} organizationLabels={row.__organization_labels} />
                     )}

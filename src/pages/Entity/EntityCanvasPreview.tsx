@@ -13,6 +13,7 @@ import MasterDetailEditor from '../../components/entity/MasterDetailEditor'
 import { evaluateFormulas, useRuntimeRules } from '../../hooks/useRuntimeRules'
 import { baseFieldStates, applyLookupWriteback, lookupRecordsOf } from '../../utils/rules/evaluate'
 import { canvasLayout } from '../../utils/entityCanvasLayout'
+import { RECORD_SYSTEM_CODES, recordSystemField, systemFieldText } from '../../utils/recordSystemFields'
 import { errorMessage } from '../../utils/error'
 import { entityInitialValues } from '../../utils/entityDefaults'
 import { fetchUserList, type UserDTO } from '../../api/system'
@@ -225,10 +226,12 @@ export default function EntityCanvasPreview({ draft, saved, device }: {
     </Space>
     {(!identityReady || !canCreate) && <Alert showIcon type="warning" message={simulationError || (identityReady ? '该身份没有新增或查看权限' : '正在检查身份权限')} />}
     {identityReady && <Form form={form} disabled={!canCreate} layout="vertical" initialValues={initial} onValuesChange={() => setFormChange(count => count + 1)} onFinishFailed={() => layoutRef.current?.locateErrors()}>
-      <FormLayoutRenderer ref={layoutRef} layout={canvasLayout(design)} fields={fields.map(field => field.field)}
+      <FormLayoutRenderer ref={layoutRef} layout={canvasLayout(design)} fields={[...fields.map(field => field.field), ...RECORD_SYSTEM_CODES]}
         device={device} renderReference={(reference, title) => state.states[reference.lookup_field]?.visible !== false &&
           <LookupLiveReference reference={reference} title={title} form={form} fields={fields} candidates={options} />}
         renderField={code => {
+          const system = recordSystemField(code)
+          if (system) return <Form.Item label={system.label}><Typography.Text type="secondary">{systemFieldText(code)}</Typography.Text></Form.Item>
           if (identityPolicy?.[code] === 'hidden') return null
           if (code === 'title') return <Form.Item label="标题" name="title"><Input /></Form.Item>
           const field = fields.find(item => item.field === code)
